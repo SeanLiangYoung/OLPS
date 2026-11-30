@@ -46,6 +46,7 @@ PostgreSQL 保存账号、业务关系、凭据和查询索引，Git 保存网�
 | 插件 `secret` 设置与插件存储 | `plugin_secrets`、`plugin_store` |
 | 发布目标与上传记录 | `deploy_targets`、`deploy_target_files` |
 | 发布记录 | `publish_records` |
+| 页面变更副本（设计见 [design/page-versions.md](design/page-versions.md)；尚未建表） | `page_versions` |
 | 草稿预览访问 | `draft_preview_capabilities` |
 
 凭据（营销平台令牌、插件 `secret` 设置、发布目标密码与密钥）用 AES-256-GCM 加密保存，密钥来自环境变量 `CREDENTIALS_ENCRYPTION_KEY`。缺少该变量时 API 启动失败。

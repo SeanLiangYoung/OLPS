@@ -31,6 +31,7 @@
 | [design/state-models.md](design/state-models.md) | 网站、草稿、内容、Job、预览、发布与询盘状态 |
 | [design/code-disposition.md](design/code-disposition.md) | 现有文件直接复用、修改后复用、新开发与移除 |
 | [design/knowledge-service.md](design/knowledge-service.md) | OLPS × llm_wiki 知识库服务、资料包导入、素材角色与建站提升 |
+| [design/page-versions.md](design/page-versions.md) | 页面变更副本、历史列表与回退到当前编辑版本（设计已定，代码尚未实施） |
 
 ## 专题
 

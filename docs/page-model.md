@@ -14,7 +14,7 @@ flowchart TD
   Items -. 引用 .-> Media
 ```
 
-各语言版本的存放方式与翻译规则见 [localization.md](localization.md)。区块由主题和插件提供，见 [themes.md](themes.md)、[plugins.md](plugins.md)。
+各语言版本的存放方式与翻译规则见 [localization.md](localization.md)。区块由主题和插件提供，见 [themes.md](themes.md)、[plugins.md](plugins.md)。页面每次变更在数据库保存完整内容副本、以及回退到当前编辑版本的规则见 [design/page-versions.md](design/page-versions.md)（设计已定，代码尚未实施）。
 
 ## 1. 页面
 
