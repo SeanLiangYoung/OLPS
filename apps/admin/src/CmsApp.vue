@@ -84,7 +84,7 @@ async function refresh(): Promise<void> {
     selectedDraftNameState.value = available.find(entry => entry.draftId === draftId)?.name ?? ''
   } catch (reason) {
     if (current !== generation) return
-    if (reason instanceof ApiError && reason.status === 401) { await logoutApi(); await router.push('/login'); return }
+    if (reason instanceof ApiError && reason.status === 401) return
     error.value = reason instanceof Error ? reason.message : String(reason)
   }
 }

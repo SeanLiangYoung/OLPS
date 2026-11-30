@@ -10,6 +10,23 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly details?: unknown) { super(message) }
 }
 
+/** 并发 401 只执行一次清除会话与跳转登录 */
+let unauthorizedHandling: Promise<void> | null = null
+
+async function redirectToLoginAfterUnauthorized(): Promise<void> {
+  clearSession()
+  if (unauthorizedHandling) return unauthorizedHandling
+  unauthorizedHandling = (async () => {
+    const { router } = await import('./router')
+    if (router.currentRoute.value.path !== '/login') {
+      await router.push('/login')
+    }
+  })().finally(() => {
+    unauthorizedHandling = null
+  })
+  return unauthorizedHandling
+}
+
 export async function api<T>(
   method: string,
   path: string,
@@ -53,6 +70,9 @@ export async function api<T>(
         ? String((data as { error: unknown }).error)
         : `${res.status} ${text.slice(0, 200)}`
     const structured = data && typeof data === 'object' ? data as { code?: string; details?: unknown } : undefined
+    if (res.status === 401 && !opts?.skipAuth) {
+      await redirectToLoginAfterUnauthorized()
+    }
     throw new ApiError(err, res.status, structured?.code, structured?.details)
   }
   return data as T
@@ -60,8 +80,11 @@ export async function api<T>(
 
 export async function logoutApi(): Promise<void> {
   const token = getAccessToken()
-  if (token) {
-    await api('POST', '/api/auth/logout')
+  try {
+    if (token) await api('POST', '/api/auth/logout')
+  } catch {
+    // 会话已失效时登出接口会失败，本地会话仍需清除
+  } finally {
+    clearSession()
   }
-  clearSession()
 }
