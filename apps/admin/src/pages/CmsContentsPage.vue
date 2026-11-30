@@ -3,6 +3,8 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { FieldDefinition } from '@olps/domain'
 import { api, ApiError, getSelectedDraftId } from '../api'
+import { listCmsContent } from '../cms-config-api'
+import { filterSitePages, sitePageTypeLabels, sortSitePages } from '../cmsAllPages'
 import { contentLocale } from '../cms-state'
 import { selectedDraftIdState } from '../workspaceSession'
 import CmsFieldEditor from '../editor/CmsFieldEditor.vue'
@@ -13,6 +15,7 @@ const route = useRoute(); const router = useRouter()
 const tab = ref<'items' | 'groups' | 'index'>('items')
 const collectionId = computed(() => String(route.params.collectionId ?? ''))
 const kind = computed<Content['ref']>(() => route.path === '/pages' ? 'page' : !collectionId.value || tab.value === 'index' ? 'collection' : tab.value === 'groups' ? 'group' : 'item')
+const listingAllPages = computed(() => route.path === '/pages')
 const labels = { page: '页面', collection: '内容类型', group: '分组', item: '条目' }
 const records = ref<Content[]>([]); const groups = ref<Content[]>([])
 const definition = ref<Content | null>(null); const definitionRevision = ref('')
@@ -33,12 +36,38 @@ const deleteVisible = computed({
   set: (value: boolean) => { if (!value) deleting.value = null },
 })
 
+async function loadAllSitePages(selectedDraft: string, selectedLocale: string, version: number): Promise<Content[] | null> {
+  const root = `/api/drafts/${selectedDraft}`
+  const pages = await listCmsContent<Content>(root, 'pages', selectedLocale)
+  if (version !== generation) return null
+  const collections = await listCmsContent<Content>(root, 'collections', selectedLocale)
+  if (version !== generation) return null
+  const nested = await Promise.all(
+    collections.flatMap((collection) => {
+      const collectionKey = id(collection)
+      return (['groups', 'items'] as const).map(async (plural) => {
+        const rows = await listCmsContent<Content>(`${root}/collections/${collectionKey}`, plural, selectedLocale)
+        return rows.map((row) => ({ ...row, collectionId: row.collectionId ?? collectionKey }))
+      })
+    }),
+  )
+  if (version !== generation) return null
+  return [...pages, ...collections, ...nested.flat()]
+}
+
 async function load(append = false): Promise<void> {
   const version=++generation
   const selectedCollection=collectionId.value,selectedKind=kind.value,selectedLocale=contentLocale.value,selectedDraft=getSelectedDraftId(),endpoint=base.value
   error.value = ''
   if (!append) loading.value = true
   try {
+    if (selectedKind === 'page') {
+      const all = await loadAllSitePages(selectedDraft, selectedLocale, version)
+      if (all === null) return
+      records.value = sortSitePages(filterSitePages(all, { q: query.value, status: status.value }))
+      cursor.value = null
+      return
+    }
     const params = new URLSearchParams({ locale: selectedLocale, limit: '100' })
     if (query.value.trim()) params.set('q', query.value.trim())
     if (status.value) params.set('status', status.value)
@@ -61,14 +90,20 @@ async function load(append = false): Promise<void> {
     if (selectedCollection && selectedKind === 'collection') { records.value = current ? [current.content] : []; cursor.value = null; return }
     const result = await api<Record<string, Content[]> & { pageInfo: { nextCursor: string | null } }>('GET', `${endpoint}?${params}`)
     if(version!==generation)return
-    const key = selectedKind === 'page' ? 'pages' : selectedKind === 'collection' ? 'collections' : selectedKind === 'group' ? 'groups' : 'items'
+    const key = selectedKind === 'collection' ? 'collections' : selectedKind === 'group' ? 'groups' : 'items'
     records.value = append ? [...records.value, ...result[key]] : result[key]
     cursor.value = result.pageInfo.nextCursor
   } catch (reason) { if(version===generation)error.value = (reason as Error).message }
   finally { if (version === generation && !append) loading.value = false }
 }
 watch([() => route.path, tab, contentLocale, selectedDraftIdState], () => { cursor.value = null; void load() }, { immediate: true })
-function edit(entry: Content): void { void router.push({ path: `/content/${entry.ref}/${id(entry)}`, query: { locale: contentLocale.value, ...(collectionId.value ? { collectionId: collectionId.value } : {}) } }) }
+function edit(entry: Content): void {
+  const targetCollection = collectionId.value || entry.collectionId
+  void router.push({
+    path: `/content/${entry.ref}/${id(entry)}`,
+    query: { locale: contentLocale.value, ...(targetCollection ? { collectionId: targetCollection } : {}) },
+  })
+}
 function editGroup(groupId: string): void { const entry = groups.value.find(group => id(group) === groupId); if (entry) edit(entry) }
 function tree(parent: string | null = null): GroupTreeNode[] { return groups.value.filter(group => (group.meta.parentGroupId ?? null) === parent).sort((a,b) => Number(a.meta.order)-Number(b.meta.order)).map(group => ({ id: id(group), title: group.locale.title, children: tree(id(group)) })) }
 function openCreate(): void { title.value = ''; slug.value = ''; parentId.value = ''; chosenGroups.value = []; fields.value = {}; creating.value = true }
@@ -159,13 +194,18 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
         @edit="editGroup"
       />
 
-      <el-table v-loading="loading" :data="records" :empty-text="`没有找到${labels[kind]}。`" style="width: 100%">
+      <el-table v-loading="loading" :data="records" :empty-text="listingAllPages ? '没有找到页面。' : `没有找到${labels[kind]}。`" style="width: 100%">
         <el-table-column label="标题" min-width="200">
           <template #default="{ row }">
-            <RouterLink v-if="row.ref === 'collection' && !collectionId" :to="`/collections/${id(row)}`">
+            <RouterLink v-if="row.ref === 'collection' && kind === 'collection' && !collectionId" :to="`/collections/${id(row)}`">
               {{ row.locale.title }}
             </RouterLink>
             <el-button v-else link type="primary" @click="edit(row)">{{ row.locale.title }}</el-button>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="listingAllPages" label="类型" width="120">
+          <template #default="{ row }">
+            <el-tag size="small">{{ sitePageTypeLabels[row.ref as Content['ref']] }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="发布设置" width="120">
