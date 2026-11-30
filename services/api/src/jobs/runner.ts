@@ -15,6 +15,8 @@ import {
   summarizeExistingCollections,
   summarizeExistingPages,
 } from './propose-site-structure.js'
+import { shellContentFromNode } from './shell-content.js'
+import { normalizeSpecialPageSlug } from './normalize-special-page-slug.js'
 
 type Snapshot={content:ManagedContent;revision:string}
 type KnowledgeAssetSnapshot={assetId:string;role:string|null;sourcePath:string;mimeType:string;caption:string|null;width:number|null;height:number|null}
@@ -122,15 +124,7 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
 
 function nodeId(content:ManagedContent):string{return String(content.meta[`${content.ref}Id`])}
 function newContent(node:NonNullable<CmsJobRequest['node']>,locale:string):ManagedContent{
-  const now=new Date().toISOString()
-  const meta:Record<string,unknown>={schemaVersion:1,[`${node.ref}Id`]:node.nodeId,status:'draft',createdAt:now,updatedAt:now,...node.meta}
-  if(node.ref==='page')Object.assign(meta,{role:null,template:'page'})
-  if(node.ref==='item')Object.assign(meta,{primaryGroupId:meta.primaryGroupId??null,groupIds:meta.groupIds??[],order:meta.order??0,publishedAt:null,fields:meta.fields??{}})
-  if(node.ref==='collection')Object.assign(meta,{name:node.title,labels:{[locale]:node.title},prefix:meta.prefix??node.title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),levels:meta.levels??[],fields:meta.fields??[],structuredData:meta.structuredData??null,feed:meta.feed??false})
-  const localized:Record<string,unknown>={schemaVersion:1,locale,slug:node.title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),title:node.title,summary:'',cover:null,seo:{title:node.title,description:'',ogImage:null},blocks:[],sourceHash:null,updatedAt:now}
-  if(node.ref==='collection')delete localized.slug
-  if(node.ref==='item')localized.fields={}
-  return {ref:node.ref,meta,locale:localized,...(node.collectionId?{collectionId:node.collectionId}:{})}
+  return shellContentFromNode(node,locale)
 }
 
 export const cmsJobSystemPrompt='你为企业网站生成内容。只返回指定结构的 JSON 对象。事实以用户提供的知识库为准，禁止编造资料之外的事实。媒体字段只能引用清单中的资产，可使用 { assetId } 或已有 { mediaId }；按角色选用素材，禁止把 qr_code 等专用角色当作产品主图。保持对象标识、区块标识、区块类型和未要求修改的内容。使用指定语言，每页只有一个主标题，标题层级连续，搜索标题最多60个字符、摘要最多160个字符。'
@@ -196,21 +190,20 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       const created=newContent(node,input.locale)
       try{
         const existing=await readContent(context,node.ref,node.nodeId,input.locale)
-        pending.push({
-          content:{
-            ...created,
-            meta:{...existing.content.meta,updatedAt:created.meta.updatedAt},
-            ...(existing.content.collectionId
-              ?{collectionId:existing.content.collectionId}
-              :created.collectionId
-                ?{collectionId:created.collectionId}
-                :{}),
-          },
-          revision:existing.revision,
-          node,
-        })
+        const content={
+          ...created,
+          meta:{...existing.content.meta,updatedAt:created.meta.updatedAt},
+          ...(existing.content.collectionId
+            ?{collectionId:existing.content.collectionId}
+            :created.collectionId
+              ?{collectionId:created.collectionId}
+              :{}),
+        }
+        normalizeSpecialPageSlug(content)
+        pending.push({content,revision:existing.revision,node})
       }catch(error){
         if(!(error instanceof ContentError&&error.code==='NOT_FOUND'))throw error
+        normalizeSpecialPageSlug(created)
         pending.push({content:created,revision:null,node})
       }
     }
@@ -223,11 +216,13 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       await appendJobEvent(context.database,jobId,'node_started',{nodeId:id})
       try{
         const content=structuredClone(target.content)
+        normalizeSpecialPageSlug(content)
         if(target.revision===null){
-          const output=await completeJson({system,user:JSON.stringify({...prompt,node:target.node,content,output:'{locale:完整语言文件，包含locale、适用于URL的英文slug（collection没有slug）、title、summary、cover、seo、blocks空数组、sourceHash:null、updatedAt；item还需要fields。slug不得为空。保持content.meta对象所有固定字段。}'})})
+          const output=await completeJson({system,user:JSON.stringify({...prompt,node:target.node,content,output:'{locale:完整语言文件，包含locale、适用于URL的英文slug（collection没有slug）、title、summary、cover、seo、blocks空数组、sourceHash:null、updatedAt；item还需要fields。pageRole 为 home 或 not-found 时 slug 必须为空字符串，其余页面与条目的 slug 不得为空。保持content.meta对象所有固定字段。}'})})
           content.locale=z.object({locale:z.record(z.string(),z.unknown())}).strict().parse(output).locale
           if(content.locale.locale!==input.locale)throw new ContentError('VALIDATION_FAILED',{field:'locale'})
           content.locale.blocks=[]
+          normalizeSpecialPageSlug(content)
         }
         if(job.type==='rewrite_block'){
           const find=(blocks:BlockNode[]):BlockNode|undefined=>{for(const block of blocks){if(block.id===input.blockId)return block;const nested=find(block.children);if(nested)return nested}return undefined}
@@ -246,20 +241,34 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           if(canonical(identity(content.locale.blocks as BlockNode[]))!==canonical(identity(localized.blocks as BlockNode[])))throw new ContentError('VALIDATION_FAILED',{field:'blocks'})
           localized.sourceHash=input.targetLocale===model.settings.defaultLocale?null:sourceHashFor(content.locale)
           content.locale=localized
+          normalizeSpecialPageSlug(content)
         }else{
-          const outline=z.object({blocks:z.array(z.object({id:z.string(),type:z.string(),requirements:z.string()}).strict())}).strict().parse(await completeJson({system,user:JSON.stringify({...prompt,content,node:target.node,output:'{blocks:[{id,type,requirements}]}区块大纲'})}))
-          await appendJobEvent(context.database,jobId,'outline_completed',{nodeId:id,outline:outline.blocks})
+          const outlineSchema=z.object({blocks:z.array(z.object({id:z.string(),type:z.string(),requirements:z.string()}).strict())}).strict()
+          const outlinePrompt={...prompt,content,node:target.node,output:'{blocks:[{id,type,requirements}]} 只返回区块大纲。每个元素只能包含 id、type、requirements 三个字符串字段，禁止返回 props、text、content、heading 等正文或属性。'}
+          let outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify(outlinePrompt)}))
+          if(!outline.success){
+            outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify({...outlinePrompt,previousErrors:outline.error.issues,reminder:'上一次输出不是大纲格式，请只返回 {blocks:[{id,type,requirements}]}'})}))
+            if(!outline.success)throw new ContentError('VALIDATION_FAILED',{field:'outline',issues:outline.error.issues})
+          }
+          await appendJobEvent(context.database,jobId,'outline_completed',{nodeId:id,outline:outline.data.blocks})
           const blocks:BlockNode[]=[]
-          for(const definition of outline.blocks){
-            const output=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().parse(await completeJson({system,user:JSON.stringify({...prompt,content,block:definition,output:'{props:符合区块fields的对象,children:区块子树数组}'})}))
-            const block:BlockNode={id:definition.id,type:definition.type,props:output.props,children:output.children as BlockNode[]}
+          for(const definition of outline.data.blocks){
+            const blockPrompt={...prompt,content,block:definition,output:'{props:符合区块fields的对象,children:区块子树数组}'}
+            let blockResult=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().safeParse(await completeJson({system,user:JSON.stringify(blockPrompt)}))
+            if(!blockResult.success){
+              blockResult=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().safeParse(await completeJson({system,user:JSON.stringify({...blockPrompt,previousErrors:blockResult.error.issues})}))
+              if(!blockResult.success)throw new ContentError('VALIDATION_FAILED',{field:'block',blockId:definition.id,issues:blockResult.error.issues})
+            }
+            const block:BlockNode={id:definition.id,type:definition.type,props:blockResult.data.props,children:blockResult.data.children as BlockNode[]}
             const candidate={...content,locale:{...content.locale,blocks:[block]}}
+            normalizeSpecialPageSlug(candidate)
             await validateGeneratedContent(candidate,reader,model.appearance.themeId,pluginIds)
             blocks.push(block)
             await appendJobEvent(context.database,jobId,'block_completed',{nodeId:id,blockId:block.id,blockType:block.type,props:block.props})
           }
           content.locale.blocks=blocks
         }
+        normalizeSpecialPageSlug(content)
         await validateGeneratedContent(content,reader,model.appearance.themeId,pluginIds)
         prepared.push({content,revision:target.revision})
       }catch(error){
