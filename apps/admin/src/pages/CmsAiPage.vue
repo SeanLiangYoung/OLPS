@@ -65,23 +65,53 @@ const basicBefore = ref<BasicInfoSnapshot | null>(null)
 const basicAfter = ref<BasicInfoSnapshot | null>(null)
 const basicRevisions = ref<BasicInfoRevisions | null>(null)
 const applyingBasic = ref(false)
+const savingStructure = ref(false)
 const jobDismissed = ref(false)
 let controller: AbortController | undefined
 let generation = 0
 
+function structureStorageKey(draftId: string): string {
+  return `olps_structure_${draftId}`
+}
+
+function persistStructure(draftId: string, value: GenerationNode[]): void {
+  localStorage.setItem(structureStorageKey(draftId), JSON.stringify(value))
+}
+
+function restoreStructure(draftId: string): GenerationNode[] | null {
+  const raw = localStorage.getItem(structureStorageKey(draftId))
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as unknown
+  if (!Array.isArray(parsed)) return null
+  return parsed as GenerationNode[]
+}
+
 const extractingBasic = computed(() => operation.value === 'extract_basic_info')
 const proposingStructure = computed(() => operation.value === 'propose_site_structure')
-const showKnowledgePicker = computed(() => !extractingBasic.value && !proposingStructure.value)
-const showInstruction = computed(() => !extractingBasic.value && !proposingStructure.value)
+const generatingNodes = computed(() => operation.value === 'generate_nodes')
+const showKnowledgePicker = computed(
+  () => !extractingBasic.value && !proposingStructure.value && !generatingNodes.value,
+)
+const showInstruction = computed(
+  () => !extractingBasic.value && !proposingStructure.value && !generatingNodes.value,
+)
 const showJobProgress = computed(() => !!job.value && !jobDismissed.value)
 const jobClosable = computed(
   () => !!job.value && ['completed', 'failed'].includes(job.value.status),
 )
 const showStructure = computed(() => structureOperations.has(operation.value))
+/** 生成所选内容进行中：整页只保留进度条 */
+const nodesGenerationFocus = computed(
+  () =>
+    generatingNodes.value &&
+    (sending.value ||
+      (!!job.value && !jobDismissed.value && !['completed', 'failed'].includes(job.value.status))),
+)
 const active = computed(
   () =>
     sending.value ||
     applyingBasic.value ||
+    savingStructure.value ||
     (!!job.value && !['completed', 'failed'].includes(job.value.status)),
 )
 const targetRequired = computed(() =>
@@ -183,17 +213,27 @@ async function load() {
         ? `${contents.value[0].ref}:${id(contents.value[0])}`
         : ''
     }
-    if (!extractingBasic.value) {
-      const pending = localStorage.getItem(`olps_generation_${selectedDraftIdState.value}`)
-      if (pending) {
-        jobDismissed.value = false
-        job.value = (await api<{ job: Job }>('GET', `/api/jobs/${pending}`)).job
-        if (job.value.status === 'completed' && job.value.result?.nodes) {
-          nodes.value = job.value.result.nodes
+    const pending = localStorage.getItem(`olps_generation_${selectedDraftIdState.value}`)
+    if (pending) {
+      const pendingJob = (await api<{ job: Job }>('GET', `/api/jobs/${pending}`)).job
+      if (['completed', 'failed'].includes(pendingJob.status)) {
+        // 终态任务只在当前页会话内展示，再次进入页面时不再带回失败/完成态
+        localStorage.removeItem(`olps_generation_${selectedDraftIdState.value}`)
+        localStorage.removeItem(`olps_generation_progress_${pending}`)
+        if (pendingJob.status === 'completed' && pendingJob.result?.nodes && !nodes.value.length) {
+          nodes.value = pendingJob.result.nodes
+          persistStructure(selectedDraftIdState.value, nodes.value)
         }
-        if (!['completed', 'failed'].includes(job.value.status)) void monitor(pending, current)
-        if (job.value.status === 'failed') error.value = businessError(job.value.error)
+      } else {
+        jobDismissed.value = false
+        job.value = pendingJob
+        operation.value = pendingJob.type
+        void monitor(pending, current)
       }
+    }
+    if (!nodes.value.length) {
+      const saved = restoreStructure(selectedDraftIdState.value)
+      if (saved?.length) nodes.value = saved
     }
   } catch (cause) {
     if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause)
@@ -246,7 +286,20 @@ async function monitor(jobId: string, current: number) {
         },
         signal: abort.signal,
       })
-      if (!response.ok) throw new Error((await response.json() as { error: string }).error)
+      if (!response.ok) {
+        const text = await response.text()
+        let message = `HTTP ${response.status}`
+        if (text) {
+          try {
+            const data = JSON.parse(text) as { error?: string }
+            message = data.error || text.slice(0, 200)
+          } catch (cause) {
+            if (!(cause instanceof SyntaxError)) throw cause
+            message = text.slice(0, 200)
+          }
+        }
+        throw new Error(message)
+      }
       if (!response.body) throw new Error('生成进度连接没有返回内容')
       connection.value = '正在接收生成进度'
       const reader = response.body
@@ -286,12 +339,18 @@ async function monitor(jobId: string, current: number) {
     }
     if (['completed', 'failed'].includes(job.value.status)) {
       connection.value = ''
-      if (job.value.result?.nodes) nodes.value = job.value.result.nodes
+      if (job.value.result?.nodes) {
+        nodes.value = job.value.result.nodes
+        if (selectedDraftIdState.value) persistStructure(selectedDraftIdState.value, nodes.value)
+      }
       if (job.value.status === 'failed') error.value = businessError(job.value.error)
       if (job.value.status === 'completed') {
         const completed = completedAreas.value
+        const finished = job.value
         await load()
-        if (job.value?.jobId === jobId) completedAreas.value = completed
+        job.value = finished
+        jobDismissed.value = false
+        completedAreas.value = completed
       }
       return
     }
@@ -380,8 +439,8 @@ async function start() {
     const request: Record<string, unknown> = {
       draftId: selectedDraftIdState.value,
       locale: contentLocale.value,
-      instruction: proposingStructure.value ? '' : instruction.value,
-      knowledgeDocumentIds: proposingStructure.value
+      instruction: proposingStructure.value || generatingNodes.value ? '' : instruction.value,
+      knowledgeDocumentIds: proposingStructure.value || generatingNodes.value
         ? documents.value.map((document) => document.documentId)
         : knowledgeIds.value,
     }
@@ -440,21 +499,54 @@ function dismissJob(): void {
 
 async function startGenerateSelected(): Promise<void> {
   if (active.value || !selectedDraftIdState.value || !nodes.value.length) return
-  if (!knowledgeIds.value.length) {
-    knowledgeIds.value = documents.value.map((document) => document.documentId)
-  }
   operation.value = 'generate_nodes'
   await start()
 }
 
+async function saveStructure(): Promise<void> {
+  if (active.value || !selectedDraftIdState.value || !nodes.value.length) return
+  savingStructure.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const result = await api<{ created: string[]; skipped: string[] }>(
+      'POST',
+      `/api/drafts/${encodeURIComponent(selectedDraftIdState.value)}/save-structure`,
+      { locale: contentLocale.value, nodes: nodes.value },
+    )
+    persistStructure(selectedDraftIdState.value, nodes.value)
+    const created = result.created.length
+    const skipped = result.skipped.length
+    const summary =
+      created > 0
+        ? `已保存 ${created} 项待生成内容${skipped ? `，另有 ${skipped} 项已存在并跳过` : ''}。`
+        : `结构已确认，${skipped} 项内容均已存在。`
+    await load()
+    message.value = summary
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    savingStructure.value = false
+  }
+}
+
 const pageLayoutClass = computed(() =>
-  extractingBasic.value || showStructure.value ? 'page-layout' : undefined,
+  extractingBasic.value || showStructure.value || nodesGenerationFocus.value
+    ? 'page-layout'
+    : undefined,
 )
-const generateSelectedDisabled = computed(
+const structureActionDisabled = computed(
   () =>
     !selectedDraftIdState.value ||
     !nodes.value.length ||
-    (active.value && !(sending.value && operation.value === 'generate_nodes')),
+    (active.value && !(sending.value && operation.value === 'generate_nodes') && !savingStructure.value),
+)
+const generateSelectedDisabled = computed(() => structureActionDisabled.value)
+const saveStructureDisabled = computed(
+  () =>
+    !selectedDraftIdState.value ||
+    !nodes.value.length ||
+    (active.value && !savingStructure.value),
 )
 </script>
 <template>
@@ -484,15 +576,15 @@ const generateSelectedDisabled = computed(
       <el-button
         class="operation-start"
         type="primary"
-        :loading="sending"
-        :disabled="startDisabled"
+        :loading="sending || nodesGenerationFocus"
+        :disabled="startDisabled || nodesGenerationFocus"
         @click="start"
       >{{
         extractingBasic
           ? sending
             ? '正在提取…'
             : '开始提取'
-          : sending
+          : sending || nodesGenerationFocus
             ? '正在处理…'
             : '开始处理'
       }}</el-button>
@@ -519,9 +611,25 @@ const generateSelectedDisabled = computed(
     </div>
   </el-card>
 
+  <el-card v-else-if="nodesGenerationFocus" class="panel-card" shadow="never">
+    <section aria-label="内容生成进度" class="job-progress job-progress-solo">
+      <div class="job-progress-header">
+        <h2>生成所选内容</h2>
+      </div>
+      <p role="status">{{ job ? jobStatusText : '正在生成内容…' }}</p>
+      <el-progress :percentage="job ? jobProgress : 5" />
+      <p v-if="connection">{{ connection }}</p>
+      <p v-if="completedAreas">已完成 {{ completedAreas }} 个内容区域。</p>
+    </section>
+  </el-card>
+
   <template v-else>
-    <el-card class="panel-card form-card" shadow="never">
-      <el-form label-position="top" @submit.prevent="start">
+    <el-card
+      v-if="!generatingNodes || showJobProgress"
+      class="panel-card form-card"
+      shadow="never"
+    >
+      <el-form v-if="!generatingNodes" label-position="top" @submit.prevent="start">
         <fieldset :disabled="active" class="ai-fieldset">
           <el-form-item v-if="targetRequired" label="选择已有内容" required>
             <el-select v-model="selectedTarget" style="width: 100%">
@@ -613,6 +721,11 @@ const generateSelectedDisabled = computed(
         <h2>网站内容结构</h2>
         <div class="structure-actions">
           <el-button :disabled="active" @click="nodes.push(newNode())">添加内容</el-button>
+          <el-button
+            :loading="savingStructure"
+            :disabled="saveStructureDisabled"
+            @click="saveStructure"
+          >保存</el-button>
           <el-button
             type="primary"
             :loading="sending && operation === 'generate_nodes'"
@@ -728,6 +841,7 @@ const generateSelectedDisabled = computed(
 .knowledge-options { display: grid; gap: 8px; }
 .asset-summary { margin: 10px 0 0; color: var(--el-text-color-regular); }
 .job-progress { margin-top: 24px; }
+.job-progress-solo { margin-top: 0; }
 .job-progress-header {
   display: flex;
   align-items: center;
