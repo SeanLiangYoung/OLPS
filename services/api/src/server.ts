@@ -7,6 +7,7 @@ import { assertCmsReady } from './cms-readiness.js'
 import { assertCredentialsKey } from './credentials.js'
 import { ensureBuiltinUsers } from './builtin-users.js'
 import { resumeCmsInitializations } from './cms-initialization.js'
+import { recoverCmsJobsOnStartup } from './jobs/recover-cms-jobs.js'
 import { startDailyMarketingSync } from './marketing-scheduler.js'
 import { startInquiryDeliveries } from './inquiry-delivery.js'
 
@@ -17,6 +18,7 @@ async function main(): Promise<void> {
   fs.mkdirSync(appConfig.publishRoot, { recursive: true })
   fs.mkdirSync(appConfig.previewRoot, { recursive: true })
   fs.mkdirSync(appConfig.sandboxRoot, { recursive: true })
+  await recoverCmsJobsOnStartup()
   void resumeCmsInitializations()
   startDailyMarketingSync()
   startInquiryDeliveries()
