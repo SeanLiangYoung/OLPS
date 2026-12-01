@@ -14,3 +14,20 @@ export const generationLabels={
 } as const
 export type GenerationType=keyof typeof generationLabels
 export const structureOperations=new Set<GenerationType>(['propose_site_structure','generate_nodes'])
+
+/** 按勾选的 nodeId 过滤结构树；未勾选的父节点下，已勾选子节点提升到当前层 */
+export function filterSelectedGenerationNodes(
+  nodes: GenerationNode[],
+  selectedIds: ReadonlySet<string>,
+): GenerationNode[] {
+  const result: GenerationNode[] = []
+  for (const node of nodes) {
+    const children = filterSelectedGenerationNodes(node.children ?? [], selectedIds)
+    if (selectedIds.has(node.nodeId)) {
+      result.push({ ...node, children })
+      continue
+    }
+    result.push(...children)
+  }
+  return result
+}

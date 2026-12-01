@@ -7,6 +7,10 @@ const props = defineProps<{
   collections?: Array<{ id: string; title: string }>
 }>()
 
+const emit = defineEmits<{
+  selectionChange: [nodeIds: string[]]
+}>()
+
 function addChild(node: GenerationNode): void {
   node.children ??= []
   node.children.push({
@@ -30,6 +34,13 @@ function removeNode(target: GenerationNode, list: GenerationNode[] = props.nodes
   }
   return false
 }
+
+function onSelectionChange(rows: GenerationNode[]): void {
+  emit(
+    'selectionChange',
+    rows.map((row) => row.nodeId),
+  )
+}
 </script>
 <template>
   <div class="generation-tree">
@@ -42,7 +53,14 @@ function removeNode(target: GenerationNode, list: GenerationNode[] = props.nodes
       style="width: 100%"
       class="generation-tree-table"
       empty-text="还没有结构节点，可以先规划网站结构或手动添加内容。"
+      @selection-change="onSelectionChange"
     >
+      <el-table-column
+        type="selection"
+        width="48"
+        :selectable="() => !disabled"
+        :reserve-selection="false"
+      />
       <el-table-column label="内容名称" width="180">
         <template #default="{ row }">
           <el-input v-model="row.title" class="title-input" :disabled="disabled" />
@@ -104,14 +122,14 @@ function removeNode(target: GenerationNode, list: GenerationNode[] = props.nodes
 .generation-tree-table :deep(.el-table__cell) {
   vertical-align: top;
 }
-/* 展开箭头与名称输入框同一行：避免 el-input 块级占满导致换行 */
-.generation-tree-table :deep(.el-table__body .el-table__cell:first-child .cell) {
+/* 展开箭头与名称输入框同一行：选择列之后，名称列是第二列 */
+.generation-tree-table :deep(.el-table__body .el-table__cell:nth-child(2) .cell) {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
   gap: 4px;
 }
-.generation-tree-table :deep(.el-table__body .el-table__cell:first-child .el-table__expand-icon) {
+.generation-tree-table :deep(.el-table__body .el-table__cell:nth-child(2) .el-table__expand-icon) {
   flex: 0 0 auto;
 }
 .title-input {
@@ -129,4 +147,3 @@ function removeNode(target: GenerationNode, list: GenerationNode[] = props.nodes
   color: var(--el-text-color-placeholder);
 }
 </style>
-

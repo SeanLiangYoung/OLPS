@@ -5,6 +5,7 @@ import { api, getAccessToken } from '../api'
 import { selectedSiteIdState, selectedDraftIdState } from '../workspaceSession'
 import { contentLocale } from '../cms-state'
 import {
+  filterSelectedGenerationNodes,
   generationLabels,
   structureOperations,
   type GenerationNode,
@@ -18,6 +19,18 @@ import {
   summarizeSelectedKnowledgeAssets,
   type KnowledgeDocumentWithAssets,
 } from '../summarizeSelectedKnowledgeAssets'
+import {
+  applyJobProgressEvent,
+  countGenerationNodes,
+  emptyJobProgress,
+  failureTextFromPayload,
+  findNodeTitle,
+  jobProgressPercent,
+  jobTerminalStatusText,
+  parseJobProgressStored,
+  serializeJobProgressStored,
+  type JobProgressCounts,
+} from '../cms-job-progress'
 
 type Content = {
   ref: 'page' | 'collection' | 'group' | 'item'
@@ -60,7 +73,8 @@ const error = ref('')
 const message = ref('')
 const connection = ref('')
 const sending = ref(false)
-const completedAreas = ref(0)
+const selectedNodeIds = ref<string[]>([])
+const jobProgressState = ref<JobProgressCounts>(emptyJobProgress())
 const basicBefore = ref<BasicInfoSnapshot | null>(null)
 const basicAfter = ref<BasicInfoSnapshot | null>(null)
 const basicRevisions = ref<BasicInfoRevisions | null>(null)
@@ -171,7 +185,7 @@ async function load() {
   error.value = ''
   message.value = ''
   job.value = null
-  completedAreas.value = 0
+  jobProgressState.value = emptyJobProgress()
   connection.value = ''
   if (!selectedSiteIdState.value || !selectedDraftIdState.value) {
     contents.value = []
@@ -222,6 +236,7 @@ async function load() {
         localStorage.removeItem(`olps_generation_progress_${pending}`)
         if (pendingJob.status === 'completed' && pendingJob.result?.nodes && !nodes.value.length) {
           nodes.value = pendingJob.result.nodes
+          selectedNodeIds.value = []
           persistStructure(selectedDraftIdState.value, nodes.value)
         }
       } else {
@@ -244,6 +259,7 @@ watch(
   [selectedSiteIdState, selectedDraftIdState, contentLocale],
   () => {
     nodes.value = []
+    selectedNodeIds.value = []
     knowledgeIds.value = []
     clearBasicResult()
     void load()
@@ -268,15 +284,35 @@ onUnmounted(() => {
   controller?.abort()
 })
 
+function persistJobProgress(jobId: string, after: number, counts: JobProgressCounts): void {
+  localStorage.setItem(
+    `olps_generation_progress_${jobId}`,
+    serializeJobProgressStored({ ...counts, after }),
+  )
+}
+
 async function monitor(jobId: string, current: number) {
   controller?.abort()
   const abort = new AbortController()
   controller = abort
-  const saved = JSON.parse(
-    localStorage.getItem(`olps_generation_progress_${jobId}`) ?? '{"after":0,"areas":0}',
-  ) as { after: number; areas: number }
+  const saved = parseJobProgressStored(localStorage.getItem(`olps_generation_progress_${jobId}`))
+  if (
+    saved.nodeTotal <= 0 &&
+    job.value?.type === 'generate_nodes' &&
+    nodes.value.length
+  ) {
+    saved.nodeTotal = countGenerationNodes(nodes.value)
+  }
   let after = saved.after
-  completedAreas.value = saved.areas
+  jobProgressState.value = {
+    completed: saved.completed,
+    failed: saved.failed,
+    skipped: saved.skipped,
+    areas: saved.areas,
+    nodeTotal: saved.nodeTotal,
+    currentNodeId: saved.currentNodeId,
+    lastFailureSummary: saved.lastFailureSummary,
+  }
   while (!abort.signal.aborted && current === generation) {
     try {
       const response = await fetch(`/api/jobs/${jobId}/events`, {
@@ -313,14 +349,13 @@ async function monitor(jobId: string, current: number) {
           const event = JSON.parse(item.value.data) as JobEvent
           if (event.eventId <= after) continue
           after = event.eventId
-          if (event.type === 'block_completed') completedAreas.value++
-          if (event.type === 'node_failed' || event.type === 'job_failed') {
+          jobProgressState.value = applyJobProgressEvent(jobProgressState.value, event, {
+            failureText: (payload) => failureTextFromPayload(payload, businessError),
+          })
+          if (event.type === 'job_failed') {
             error.value = businessError(event.payload)
           }
-          localStorage.setItem(
-            `olps_generation_progress_${jobId}`,
-            JSON.stringify({ after, areas: completedAreas.value }),
-          )
+          persistJobProgress(jobId, after, jobProgressState.value)
         }
       } finally {
         reader.releaseLock()
@@ -341,16 +376,34 @@ async function monitor(jobId: string, current: number) {
       connection.value = ''
       if (job.value.result?.nodes) {
         nodes.value = job.value.result.nodes
+        selectedNodeIds.value = []
         if (selectedDraftIdState.value) persistStructure(selectedDraftIdState.value, nodes.value)
       }
-      if (job.value.status === 'failed') error.value = businessError(job.value.error)
+      if (job.value.status === 'failed') {
+        const partial =
+          jobProgressState.value.completed > 0 || jobProgressState.value.skipped > 0
+        if (!partial) {
+          error.value = businessError(job.value.error)
+        } else if (!jobProgressState.value.lastFailureSummary) {
+          jobProgressState.value = {
+            ...jobProgressState.value,
+            lastFailureSummary: failureTextFromPayload(
+              job.value.error && typeof job.value.error === 'object'
+                ? (job.value.error as Record<string, unknown>)
+                : { error: job.value.error },
+              businessError,
+            ),
+          }
+          persistJobProgress(jobId, after, jobProgressState.value)
+        }
+      }
       if (job.value.status === 'completed') {
-        const completed = completedAreas.value
+        const progress = { ...jobProgressState.value }
         const finished = job.value
         await load()
         job.value = finished
         jobDismissed.value = false
-        completedAreas.value = completed
+        jobProgressState.value = progress
       }
       return
     }
@@ -434,7 +487,13 @@ async function start() {
   sending.value = true
   error.value = ''
   message.value = ''
-  completedAreas.value = 0
+  const selectedNodes =
+    operation.value === 'generate_nodes'
+      ? filterSelectedGenerationNodes(nodes.value, new Set(selectedNodeIds.value))
+      : []
+  const requestNodeTotal =
+    operation.value === 'generate_nodes' ? countGenerationNodes(selectedNodes) : 0
+  jobProgressState.value = emptyJobProgress(requestNodeTotal)
   try {
     const request: Record<string, unknown> = {
       draftId: selectedDraftIdState.value,
@@ -454,7 +513,9 @@ async function start() {
       request.scope = scope.value
     }
     if (operation.value === 'generate_node') request.node = newNode()
-    if (operation.value === 'generate_nodes') request.nodes = nodes.value
+    if (operation.value === 'generate_nodes') {
+      request.nodes = selectedNodes
+    }
     const result = await api<{ job: Job }>(
       'POST',
       `/api/jobs/${operation.value}`,
@@ -463,6 +524,7 @@ async function start() {
     )
     job.value = result.job
     localStorage.setItem(`olps_generation_${selectedDraftIdState.value}`, result.job.jobId)
+    persistJobProgress(result.job.jobId, 0, jobProgressState.value)
     void monitor(result.job.jobId, generation)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
@@ -473,17 +535,35 @@ async function start() {
 
 const jobStatusText = computed(() => {
   if (!job.value) return ''
-  if (job.value.status === 'completed') return '处理完成'
-  if (job.value.status === 'failed') return '处理没有完成'
-  return '正在生成内容…'
+  return jobTerminalStatusText({
+    status: job.value.status,
+    completed: jobProgressState.value.completed,
+    failed: jobProgressState.value.failed,
+    skipped: jobProgressState.value.skipped,
+  })
 })
 const jobProgress = computed(() => {
   if (!job.value) return 0
-  if (job.value.status === 'completed') return 100
-  if (job.value.status === 'failed') return 100
-  if (completedAreas.value > 0) return Math.min(90, completedAreas.value * 10)
+  if (jobProgressState.value.nodeTotal > 0) {
+    return jobProgressPercent(jobProgressState.value, { status: job.value.status })
+  }
+  if (job.value.status === 'completed' || job.value.status === 'failed') return 100
+  if (jobProgressState.value.areas > 0) return Math.min(90, jobProgressState.value.areas * 10)
   return 30
 })
+const currentNodeLabel = computed(() => {
+  const nodeId = jobProgressState.value.currentNodeId
+  if (!nodeId) return ''
+  return findNodeTitle(nodes.value, nodeId)
+})
+const showNodeProgressDetails = computed(
+  () =>
+    jobProgressState.value.nodeTotal > 0 ||
+    jobProgressState.value.completed > 0 ||
+    jobProgressState.value.failed > 0 ||
+    jobProgressState.value.skipped > 0 ||
+    !!jobProgressState.value.currentNodeId,
+)
 
 function dismissJob(): void {
   if (!job.value || !jobClosable.value) return
@@ -494,11 +574,22 @@ function dismissJob(): void {
   job.value = null
   jobDismissed.value = true
   connection.value = ''
-  completedAreas.value = 0
+  jobProgressState.value = emptyJobProgress()
+}
+
+function onStructureSelectionChange(nodeIds: string[]): void {
+  selectedNodeIds.value = nodeIds
 }
 
 async function startGenerateSelected(): Promise<void> {
-  if (active.value || !selectedDraftIdState.value || !nodes.value.length) return
+  if (
+    active.value ||
+    !selectedDraftIdState.value ||
+    !nodes.value.length ||
+    !selectedNodeIds.value.length
+  ) {
+    return
+  }
   operation.value = 'generate_nodes'
   await start()
 }
@@ -541,7 +632,9 @@ const structureActionDisabled = computed(
     !nodes.value.length ||
     (active.value && !(sending.value && operation.value === 'generate_nodes') && !savingStructure.value),
 )
-const generateSelectedDisabled = computed(() => structureActionDisabled.value)
+const generateSelectedDisabled = computed(
+  () => structureActionDisabled.value || selectedNodeIds.value.length === 0,
+)
 const saveStructureDisabled = computed(
   () =>
     !selectedDraftIdState.value ||
@@ -619,7 +712,13 @@ const saveStructureDisabled = computed(
       <p role="status">{{ job ? jobStatusText : '正在生成内容…' }}</p>
       <el-progress :percentage="job ? jobProgress : 5" />
       <p v-if="connection">{{ connection }}</p>
-      <p v-if="completedAreas">已完成 {{ completedAreas }} 个内容区域。</p>
+      <p v-if="currentNodeLabel">当前节点：{{ currentNodeLabel }}</p>
+      <p v-if="showNodeProgressDetails">
+        成功 {{ jobProgressState.completed }} / 失败 {{ jobProgressState.failed }} / 跳过 {{ jobProgressState.skipped }}
+        <template v-if="jobProgressState.nodeTotal">（共 {{ jobProgressState.nodeTotal }} 个节点）</template>
+      </p>
+      <p v-if="jobProgressState.areas">已完成 {{ jobProgressState.areas }} 个内容区域。</p>
+      <p v-if="jobProgressState.lastFailureSummary">最近失败：{{ jobProgressState.lastFailureSummary }}</p>
     </section>
   </el-card>
 
@@ -709,7 +808,13 @@ const saveStructureDisabled = computed(
           :status="job.status === 'failed' ? 'exception' : job.status === 'completed' ? 'success' : undefined"
         />
         <p v-if="connection">{{ connection }}</p>
-        <p v-if="completedAreas">已完成 {{ completedAreas }} 个内容区域。</p>
+        <p v-if="currentNodeLabel">当前节点：{{ currentNodeLabel }}</p>
+        <p v-if="showNodeProgressDetails">
+          成功 {{ jobProgressState.completed }} / 失败 {{ jobProgressState.failed }} / 跳过 {{ jobProgressState.skipped }}
+          <template v-if="jobProgressState.nodeTotal">（共 {{ jobProgressState.nodeTotal }} 个节点）</template>
+        </p>
+        <p v-if="jobProgressState.areas">已完成 {{ jobProgressState.areas }} 个内容区域。</p>
+        <p v-if="jobProgressState.lastFailureSummary">最近失败：{{ jobProgressState.lastFailureSummary }}</p>
         <p v-if="job.status === 'completed' && job.result?.nodeIds?.length">
           已处理 {{ job.result.nodeIds.length }} 项内容。
         </p>
@@ -744,6 +849,7 @@ const saveStructureDisabled = computed(
               .filter((node) => node.ref === 'collection')
               .map((node) => ({ id: node.nodeId, title: node.title })),
           ]"
+          @selection-change="onStructureSelectionChange"
         />
       </div>
     </el-card>
