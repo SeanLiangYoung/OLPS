@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import type { GenerationNode } from '../cms-generation'
+import { urgencyDotColor, type PageScoreUrgency } from '../page-score-display'
+
+export type GenerationTreeScoreSummary = {
+  urgency?: string | null
+  status?: string
+  score?: number | null
+}
 
 const props = defineProps<{
   nodes: GenerationNode[]
   disabled?: boolean
   collections?: Array<{ id: string; title: string }>
+  scores?: Record<string, GenerationTreeScoreSummary>
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +49,28 @@ function onSelectionChange(rows: GenerationNode[]): void {
     rows.map((row) => row.nodeId),
   )
 }
+
+function scoreFor(nodeId: string): GenerationTreeScoreSummary | undefined {
+  return props.scores?.[nodeId]
+}
+
+function isScorePending(summary: GenerationTreeScoreSummary | undefined): boolean {
+  return summary?.status === 'queued' || summary?.status === 'running'
+}
+
+function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): string {
+  if (isScorePending(summary)) return urgencyDotColor(null)
+  const urgency = summary?.urgency
+  if (
+    urgency === 'critical' ||
+    urgency === 'high' ||
+    urgency === 'medium' ||
+    urgency === 'low'
+  ) {
+    return urgencyDotColor(urgency as PageScoreUrgency)
+  }
+  return urgencyDotColor(null)
+}
 </script>
 <template>
   <div class="generation-tree">
@@ -64,6 +94,24 @@ function onSelectionChange(rows: GenerationNode[]): void {
       <el-table-column label="内容名称" width="180">
         <template #default="{ row }">
           <el-input v-model="row.title" class="title-input" :disabled="disabled" />
+        </template>
+      </el-table-column>
+      <el-table-column label="迫切程度" width="96" align="center">
+        <template #default="{ row }">
+          <span
+            class="urgency-dot"
+            :class="{ 'urgency-dot-pending': isScorePending(scoreFor(row.nodeId)) }"
+            :style="{ backgroundColor: urgencyColorFor(scoreFor(row.nodeId)) }"
+            :title="scoreFor(row.nodeId)?.status ?? '无评分报告'"
+            role="img"
+            :aria-label="
+              isScorePending(scoreFor(row.nodeId))
+                ? '评分进行中'
+                : scoreFor(row.nodeId)?.urgency
+                  ? `迫切程度 ${scoreFor(row.nodeId)?.urgency}`
+                  : '无评分报告'
+            "
+          />
         </template>
       </el-table-column>
       <el-table-column label="内容类型" width="150">
@@ -145,5 +193,24 @@ function onSelectionChange(rows: GenerationNode[]): void {
 }
 .cell-empty {
   color: var(--el-text-color-placeholder);
+}
+.urgency-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.urgency-dot-pending {
+  animation: urgency-pulse 1.2s ease-in-out infinite;
+}
+@keyframes urgency-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 </style>

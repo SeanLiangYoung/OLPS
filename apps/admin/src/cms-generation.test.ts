@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { filterSelectedGenerationNodes, type GenerationNode } from './cms-generation'
+import {
+  filterSelectedGenerationNodes,
+  generationLabels,
+  structureOperations,
+  type GenerationNode,
+} from './cms-generation'
 
 function node(
   partial: Partial<GenerationNode> & Pick<GenerationNode, 'nodeId' | 'title'>,
@@ -11,6 +16,13 @@ function node(
     ...partial,
   }
 }
+
+describe('generationLabels 与 structureOperations', () => {
+  it('score_nodes 标签为重新评分所选内容，并属于结构操作', () => {
+    expect(generationLabels.score_nodes).toBe('重新评分所选内容')
+    expect(structureOperations.has('score_nodes')).toBe(true)
+  })
+})
 
 describe('filterSelectedGenerationNodes', () => {
   const tree: GenerationNode[] = [
