@@ -235,42 +235,39 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 }
 ```
 
-### 9.3 入队评分 Job
+### 9.3 手动重评 Job：`score_nodes`
 
 `POST /api/jobs/score_nodes`
+
+请求沿用 `generate_nodes` 的 `GenerationNodeRequest` 树：`draftId` + `locale` + `nodes`（按 `nodeId` / `ref` 展开，可含 `children`）。`nodes` 为空时校验失败。
 
 请求体示例：
 
 ```json
 {
   "draftId": "draft_abc",
+  "locale": "zh-CN",
   "nodes": [
-    { "ref": "page", "id": "home", "locale": "zh-CN" }
-  ],
-  "trigger": "manual_rescore"
-}
-```
-
-- 为每个节点插入一条 `status=queued` 的 `page_score_reports` 记录，并创建对应 `jobs`（`type=score_nodes`）。
-- 返回 `jobId` 与新建的 `reportId` 列表。
-- `content_save` 路径由保存流程内部调用同一入队逻辑，不要求客户端直接打此接口。
-
-响应示例：
-
-```json
-{
-  "jobId": "job_score_01",
-  "reports": [
     {
-      "reportId": "psr_01HXYZ",
+      "nodeId": "11111111-1111-4111-8111-111111111101",
       "ref": "page",
-      "contentId": "home",
-      "locale": "zh-CN",
-      "status": "queued"
+      "title": "Home",
+      "requirements": ""
     }
   ]
 }
 ```
+
+执行：
+
+1. flatten `nodes` 树得到待评节点列表。
+2. 对每个节点发 SSE `node_started`。
+3. `readContent` 取当前 revision；内容不存在（`NOT_FOUND`）时发 `node_failed`，父 Job 最终为 `failed`。
+4. 调用 `runPageScore({..., trigger: 'manual_rescore'})`，强制新建报告并跑完整评分。
+5. 成功发 `node_completed`（payload 含 `reportId`）；`runPageScore` 返回 `failed` 时发 `node_failed`。
+6. 任一节点失败则父 Job `failed`；全部成功则 `completed`。
+
+`content_save` 自动评分不走本 Job，由保存流程另行调用 `runPageScore`。
 
 ## 10. 示例 JSON（表行形状）
 

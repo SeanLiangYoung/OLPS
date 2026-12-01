@@ -5,7 +5,7 @@ import type { ManagedContent } from '../content-sandbox.js'
 import { ContentError } from '../content-sandbox.js'
 import type { SourceReader } from '@olps/render'
 
-export const jobTypes=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','translate_strings','generate_seo'] as const
+export const jobTypes=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','translate_strings','generate_seo','score_nodes'] as const
 export type CmsJobType=typeof jobTypes[number]
 const ref=z.enum(['page','collection','group','item'])
 export type GenerationNodeRequest={nodeId:string;ref:ContentKind;collectionId?:string;title:string;requirements:string;meta?:Record<string,unknown>;children?:GenerationNodeRequest[]}

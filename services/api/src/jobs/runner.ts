@@ -22,6 +22,7 @@ import { fieldShapeExamples,shapeExamplesForFields } from './field-shape-example
 import { finalizeGeneratedBlockProps,shouldRetryBlockValidation } from './generate-block.js'
 import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
 import { selectKnowledgeForNode } from './select-knowledge-for-node.js'
+import { runPageScore } from '../page-scoring/run-page-score.js'
 
 type Snapshot={content:ManagedContent;revision:string}
 type KnowledgeAssetSnapshot={assetId:string;role:string|null;sourcePath:string;mimeType:string;caption:string|null;width:number|null;height:number|null}
@@ -51,7 +52,7 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
   if(type==='rewrite_block'&&!input.blockId)throw new ContentError('VALIDATION_FAILED',{field:'blockId'})
   if(['translate_node','translate_site','translate_strings'].includes(type)&&!input.targetLocale)throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
   if(type==='generate_node'&&!input.node)throw new ContentError('VALIDATION_FAILED',{field:'node'})
-  if(type==='generate_nodes'&&!input.nodes?.length)throw new ContentError('VALIDATION_FAILED',{field:'nodes'})
+  if((type==='generate_nodes'||type==='score_nodes')&&!input.nodes?.length)throw new ContentError('VALIDATION_FAILED',{field:'nodes'})
   const model=await loadSiteModel(readerFor(context))
   if(input.targetLocale&&!model.settings.locales.some(locale=>locale.code===input.targetLocale))throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
   if(type.startsWith('translate_')&&input.targetLocale===model.settings.defaultLocale)throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
@@ -170,6 +171,42 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       const parsed=z.object({nodes:z.array(nodeRequestSchema)}).strict().parse(result)
       const structure={nodes:ensureProposedSiteStructure(parsed.nodes,existingPages,existingCollections)}
       await finishJob(context,jobId,structure)
+      return
+    }
+    if(job.type==='score_nodes'){
+      const flatten=(nodes:GenerationNodeRequest[]):GenerationNodeRequest[]=>nodes.flatMap(node=>[node,...flatten(node.children??[])])
+      const requests=flatten(input.nodes!)
+      if(new Set(requests.map(node=>node.nodeId)).size!==requests.length)throw new ContentError('VALIDATION_FAILED',{field:'nodeId'})
+      await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:requests.length})
+      let failed=false
+      const completedIds:string[]=[]
+      for(const node of requests){
+        await appendJobEvent(context.database,jobId,'node_started',{nodeId:node.nodeId})
+        try{
+          const existing=await readContent(context,node.ref,node.nodeId,input.locale)
+          const scored=await runPageScore(context,{
+            draftId:context.draftId,
+            userId:context.userId,
+            ref:node.ref,
+            contentId:node.nodeId,
+            locale:input.locale,
+            revision:existing.revision,
+            trigger:'manual_rescore',
+          })
+          if(scored.status==='failed'){
+            failed=true
+            await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,code:'VALIDATION_FAILED',error:'评分失败',details:{reportId:scored.reportId}})
+            continue
+          }
+          completedIds.push(node.nodeId)
+          await appendJobEvent(context.database,jobId,'node_completed',{nodeId:node.nodeId,reportId:scored.reportId})
+        }catch(error){
+          failed=true
+          await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,...failure(error)})
+        }
+      }
+      if(failed)throw new ContentError('VALIDATION_FAILED',{error:'存在评分失败的节点'})
+      await finishJob(context,jobId,{nodeIds:completedIds})
       return
     }
     if(job.type==='translate_strings'){

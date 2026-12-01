@@ -18,6 +18,7 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 | 整站翻译 | `translate_site` | 目标语言、范围（全部或只处理需要更新的） | 批量翻译结果 |
 | 固定文字翻译 | `translate_strings` | 目标语言 | `source/i18n/<locale>.json` |
 | 搜索引擎信息 | `generate_seo` | 对象 | 搜索结果标题和摘要 |
+| 手动重评所选节点 | `score_nodes` | 与 `generate_nodes` 相同的节点树（`nodes` + `draftId` + `locale`） | 对每个已有内容节点强制写入 `manual_rescore` 评分报告；缺失内容为 `node_failed`，有失败则父 Job `failed` |
 
 ## 2. 区块输出
 
@@ -81,6 +82,7 @@ sequenceDiagram
 - 前端通过 `GET /api/jobs/:jobId/events`（Hono `streamSSE`）接收进度。连接断开后重新连接，从最后收到的事件继续。
 - `job_started` 的 payload 含 `nodeTotal`（本 Job 待处理节点数）。事件类型含 `node_skipped`（payload：`nodeId`、`reason`）。
 - `generate_nodes`：若存在失败节点，父 Job 仍为 `failed`；成功节点的内容保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
+- `score_nodes`：按节点树 flatten 后逐个 `runPageScore(trigger=manual_rescore)`；SSE 含 `node_started` / `node_completed` / `node_failed`。内容 `NOT_FOUND` 或评分失败记为节点失败；有失败则父 Job `failed`，已完成节点的报告保留。
 - 生成、修改、翻译任务在执行期间持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。
 - Job 与 SSE 的状态和事件类型见 [design/state-models.md](design/state-models.md)，请求响应见 [design/api-conventions.md](design/api-conventions.md)。
 
