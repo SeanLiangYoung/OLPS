@@ -124,11 +124,47 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 
 调用顺序：`buildPhase1AuditInput` → `scorePhase1Audit` → `reportFieldsFromPhase1Result`，再写入 `page_score_reports`。
 
-## 8. API
+## 8. 执行器
+
+实现位置：`services/api/src/page-scoring/run-page-score.ts`。
+
+入口：`runPageScore(context, input)`，`context` 为 `ContentContext`（含草稿 workspace 与数据库）。
+
+### 8.1 输入 `RunPageScoreInput`
+
+| 字段 | 说明 |
+|------|------|
+| `draftId` / `userId` | 草稿与操作者 |
+| `ref` / `contentId` / `locale` / `revision` | 评分目标节点与对应内容 revision |
+| `trigger` | `content_save` \| `manual_rescore` |
+| `reportId` | 可选；已有 `queued` 行时传入，否则内部 `insertQueued` |
+
+返回：`{ reportId, status: 'completed' \| 'failed' \| 'skipped' }`。执行过程中的异常由执行器捕获并写成 `failed`，不向调用方抛出。
+
+### 8.2 触发语义
+
+| `trigger` | 行为 |
+|-----------|------|
+| `content_save` | 若同一 `draftId+ref+contentId+locale+revision` 已有 `completed` 报告，返回 `skipped`（`reportId` 为已有完成报告），不新建、不重跑 |
+| `manual_rescore` | 始终新建（或使用传入的 `reportId`）并跑完整条流水线 |
+
+### 8.3 流水线
+
+1. `markRunning(reportId)`
+2. `loadWorkspace(sandbox)` 读取站点模型
+3. 将 `ref` + `contentId` 解析为 `RenderTargetRef`（`page` / `collection` / `group` / `item`）
+4. `renderTarget(..., mode: 'preview')` 得到 HTML
+5. 读取内容节点的 `title` / `seo`，以及站点 settings 的 `company.name`、`siteUrl`
+6. `buildPhase1AuditInput` → `scorePhase1Audit` → `reportFieldsFromPhase1Result`
+7. `markCompleted(reportId, fields)`
+
+任一步失败：`markFailed(reportId, errorMessage)`，返回 `{ status: 'failed' }`。
+
+## 9. API
 
 权限与普通内容编辑相同：`requireAuth` + `draft_owners`（草稿所有者）。路由挂载于 `services/api/src/page-scoring/routes.ts`。
 
-### 8.1 草稿内容评分列表
+### 9.1 草稿内容评分列表
 
 `GET /api/drafts/:draftId/content-scores?locale=`
 
@@ -160,7 +196,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 }
 ```
 
-### 8.2 单节点评分报告详情
+### 9.2 单节点评分报告详情
 
 `GET /api/drafts/:draftId/content/:ref/:id/score-report?locale=`
 
@@ -199,7 +235,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 }
 ```
 
-### 8.3 入队评分 Job
+### 9.3 入队评分 Job
 
 `POST /api/jobs/score_nodes`
 
@@ -236,7 +272,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 }
 ```
 
-## 9. 示例 JSON（表行形状）
+## 10. 示例 JSON（表行形状）
 
 ```json
 {
