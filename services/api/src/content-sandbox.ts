@@ -7,6 +7,7 @@ import { assertValidSchema,validateCollectionFields,type CollectionDefinition,ty
 import { withDraftLock } from './draft-lock.js'
 import { assertDraftOrdinaryEditAllowed } from './draft-ordinary-edit-guard.js'
 import { createContentIndexSchema, indexContent, removeContentIndex } from './content-index.js'
+import { enqueuePageScoreAfterContentSave } from './page-scoring/enqueue.js'
 import { resourceRevision } from './resource-revision.js'
 
 export type ContentKind = 'page' | 'collection' | 'group' | 'item'
@@ -293,20 +294,36 @@ async function writeContentInTransaction(context: ContentContext, content: Manag
     return {content,revision}
 }
 
+function schedulePageScoreAfterWrite(
+  context: ContentContext,
+  written: { content: ManagedContent; revision: string },
+): void {
+  enqueuePageScoreAfterContentSave(context, {
+    ref: written.content.ref,
+    contentId: idFor(written.content),
+    locale: String(written.content.locale.locale),
+    revision: written.revision,
+  })
+}
+
 async function writeContent(context:ContentContext,content:ManagedContent,expected:string|null):Promise<{content:ManagedContent;revision:string}>{
-  return transaction(context,true,(client,backups)=>writeContentInTransaction(context,content,expected,client,backups))
+  const written = await transaction(context,true,(client,backups)=>writeContentInTransaction(context,content,expected,client,backups))
+  schedulePageScoreAfterWrite(context, written)
+  return written
 }
 
 export async function saveContentBatch(context:ContentContext,changes:Array<{content:ManagedContent;revision:string|null}>):Promise<Array<{content:ManagedContent;revision:string}>>{
   const keys=changes.map(change=>`${change.content.ref}:${idFor(change.content)}`)
   if(new Set(keys).size!==keys.length)throw new ContentError('VALIDATION_FAILED',{field:'changes'})
   for(const change of changes)validateContent(change.content)
-  return transaction(context,true,async(client,backups)=>{
+  const written = await transaction(context,true,async(client,backups)=>{
     const result:Array<{content:ManagedContent;revision:string}>=[]
     const pendingReferences=new Set([...keys,...changes.filter(change=>change.content.ref==='item').map(change=>`item:${idFor(change.content)}:collection:${change.content.collectionId}`)])
     for(const change of changes)result.push(await writeContentInTransaction(context,change.content,change.revision,client,backups,pendingReferences))
     return result
   })
+  for (const item of written) schedulePageScoreAfterWrite(context, item)
+  return written
 }
 
 export async function createContent(context: ContentContext,content: ManagedContent): Promise<{content:ManagedContent;revision:string}> { return writeContent(context,content,null) }

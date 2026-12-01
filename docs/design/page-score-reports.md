@@ -130,6 +130,16 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 
 入口：`runPageScore(context, input)`，`context` 为 `ContentContext`（含草稿 workspace 与数据库）。
 
+### 8.0 内容保存自动触发
+
+实现位置：`services/api/src/page-scoring/enqueue.ts`（`enqueuePageScoreAfterContentSave`）。
+
+挂点：`services/api/src/content-sandbox.ts` 中 `writeContent`（覆盖 `createContent` / `saveContent`）与 `saveContentBatch`。两者都在**事务提交成功之后**，对本次写入的每个 content（`ref` + `contentId` + `locale` + 新 `revision`）调用入队封装。
+
+调度方式：`queueMicrotask` 异步调用 `runPageScore({ ..., trigger: 'content_save' })`。评分失败只体现在报告 `failed`，**不会**回滚已提交的内容写入。
+
+`writeContentInTransaction` 本身仍只负责事务内写入；自动评分挂在其成功返回并完成外层 `COMMIT` 之后，避免评分读到未提交数据。
+
 ### 8.1 输入 `RunPageScoreInput`
 
 | 字段 | 说明 |
@@ -267,7 +277,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 5. 成功发 `node_completed`（payload 含 `reportId`）；`runPageScore` 返回 `failed` 时发 `node_failed`。
 6. 任一节点失败则父 Job `failed`；全部成功则 `completed`。
 
-`content_save` 自动评分不走本 Job，由保存流程另行调用 `runPageScore`。
+`content_save` 自动评分不走本 Job，由 §8.0 的 `enqueuePageScoreAfterContentSave` 在保存成功后调度 `runPageScore`。
 
 ## 10. 示例 JSON（表行形状）
 
