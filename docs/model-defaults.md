@@ -9,7 +9,8 @@
 |------|------|------|
 | `AI_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容接口地址 |
 | `AI_API_KEY` | 无，必填 | 调用 AI 时缺失则直接报错 |
-| `AI_MODEL` | `deepseek-v4-pro` | 模型名；可换成 `deepseek-flash` 或其它兼容模型 |
+| `AI_MODEL` | `deepseek-v4-pro` | 区块 `props` 与其余生成调用的模型名；可换成 `deepseek-flash` 或其它兼容模型 |
+| `AI_OUTLINE_MODEL` | 未设置时回退 `AI_MODEL` | 区块大纲调用的模型名；推荐在 `.env` 设为 `deepseek-flash` |
 
 ## 调用方式
 

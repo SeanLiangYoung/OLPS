@@ -75,3 +75,14 @@
 空壳创建逻辑：`services/api/src/save-structure.ts`、`services/api/src/jobs/shell-content.ts`。  
 区块生成逻辑：`services/api/src/jobs/runner.ts`（大纲后逐块生成）。  
 Contact 默认区块组合：`packages/domain/src/site-defaults.ts` 的 `createPageBlocks('contact', …)`。
+
+## 现行生成规则
+
+与 [ai-generation.md](../ai-generation.md)、[model-defaults.md](../model-defaults.md) 一致，当前行为如下：
+
+- 覆盖所选节点的区块树与搜索引擎信息。
+- 区块生成顺序：`normalizeGeneratedProps`（`richtext` 字符串 → TipTap `doc`；`link` 字符串按规则规范）→ 可解析的 `/` 路径转 `internal` → `ajv` 失败时带 `issues` 再生成一次。
+- 大纲用 `AI_OUTLINE_MODEL`（未设回退 `AI_MODEL`）；区块 `props` 用 `AI_MODEL`。
+- 知识库按节点 top-N=8 词项重叠裁剪；0 命中使用全部已选资料。
+- 进度：`job_started.nodeTotal`；事件含 `node_skipped`。`generate_nodes` 有失败节点时父 Job 为 `failed`，成功节点保持已写入；前端显示部分完成。
+- 模板已用 `title` 渲染 H1 的 `page` / `item` / `group` / `collection`：禁止 `core/heading` level 1。`home` 与 `no-chrome` 一类无模板 H1 的页面允许可见主标题。

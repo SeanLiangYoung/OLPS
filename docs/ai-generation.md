@@ -9,8 +9,8 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 | 操作 | Job 类型 | 输入 | 结果 |
 |------|----------|------|------|
 | 整站结构提议 | `propose_site_structure` | 需求描述、网站知识库资料（可选）、语言 | 结构树：必备页面、其他页面、各内容类型的分组和条目，每个节点带标题和内容要点 |
-| 按结构批量生成 | `generate_nodes` | 已确认的结构树节点 | 每个节点生成区块树和搜索引擎信息，写入草稿 |
-| 生成单个页面或条目 | `generate_node` | 对象类型、标题、需求描述、网站知识库资料（可选） | 新建对象并写入区块树 |
+| 按结构批量生成 | `generate_nodes` | 已确认的结构树节点（后台勾选的节点） | 覆盖所选节点的区块树与搜索引擎信息 |
+| 生成单个页面或条目 | `generate_node` | 对象类型、标题、需求描述、网站知识库资料（可选） | 新建或覆盖对象并写入区块树 |
 | 按指令修改 | `revise_node` | 对象、修改指令 | 修改后的区块树；指令没有涉及的区块保持原样 |
 | 重写单个区块 | `rewrite_block` | 对象、区块 ID、修改指令 | 只替换这个区块的 `props` |
 | 法律页面 | `generate_legal_pages` | 公司信息、已启用的连接器和插件、语言 | 隐私政策、服务条款、Cookie 政策的区块树 |
@@ -22,13 +22,18 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 ## 2. 区块输出
 
 - AI 收到的区块目录来自当前主题和已启用插件：每个区块的类型名、名称、说明、字段定义。
+- 模型分工：区块大纲调用使用 `AI_OUTLINE_MODEL`（未设置时回退 `AI_MODEL`）；单个区块的 `props` 与其余生成调用使用 `AI_MODEL`。配置见 [model-defaults.md](model-defaults.md)。
 - 生成页面分两步：
-  1. 第一步输出区块大纲（区块类型和每个区块的内容要点）。
-  2. 第二步按大纲逐个生成区块的 `props`。每生成完一个区块就推送给前端，所以区块在画布上逐个出现。
-- 每个区块的输出都用 `ajv` 按区块字段定义校验，不通过时 Job 标为 `failed`，已写入的内容保持原样。
+  1. 第一步输出区块大纲（区块类型和每个区块的内容要点），使用 `AI_OUTLINE_MODEL`。
+  2. 第二步按大纲逐个生成区块的 `props`（使用 `AI_MODEL`）。每生成完一个区块就推送给前端，所以区块在画布上逐个出现。
+- 每个区块的 `props` 在校验前先规范化与解析链接：
+  1. `normalizeGeneratedProps`：`richtext` 字符串转为 TipTap `doc`；`link` 字符串按规则规范为 `external`（`http(s):` / `mailto:` / `tel:` / 以 `/` 开头的路径等）。
+  2. `resolveGeneratedLinks`：可解析的以 `/` 开头的路径，按站点当前 locale 的公开路径索引转为 `internal`。
+  3. 用 `ajv` 按区块字段定义校验；失败时把 `issues`（或等价错误详情）带回提示词再生成一次；第二次仍失败则该节点失败。
 - 图片与视频字段可以引用草稿媒体库中的 `{ mediaId }`，也可以在生成中间态引用知识库素材 `{ assetId }`（见下节）。
 - 站内链接只能引用已存在的对象，或者同一次结构提议里的节点。
 - 每个网站只有一个独立知识库。Job 可以通过 `knowledgeDocumentIds` 选择其中的资料；未提供时不读取知识库。资料需要供其他网站使用时先复制到目标网站。
+- 按节点裁剪知识库：用节点 `title` 与 `requirements` 对已选资料做词项重叠打分，取 top-N（默认 8）；0 命中时使用全部已选资料。
 
 ### 2.1 知识库素材注入与提升
 
@@ -68,12 +73,14 @@ sequenceDiagram
   U->>Admin: 点开节点，在编辑器里继续修改
 ```
 
-批量生成时每个节点有自己的状态：等待、生成中、完成、失败。失败的节点显示错误原文，可以单独重新生成。
+批量生成时每个节点有自己的状态：等待、生成中、完成、跳过、失败。失败的节点显示错误原文，可以单独重新生成。
 
 ## 4. Job 与进度推送
 
 - Job 在 API 进程内的后台任务中执行，记录在 `jobs` 表，进度事件记录在 `job_events` 表。
 - 前端通过 `GET /api/jobs/:jobId/events`（Hono `streamSSE`）接收进度。连接断开后重新连接，从最后收到的事件继续。
+- `job_started` 的 payload 含 `nodeTotal`（本 Job 待处理节点数）。事件类型含 `node_skipped`（payload：`nodeId`、`reason`）。
+- `generate_nodes`：若存在失败节点，父 Job 仍为 `failed`；成功节点的内容保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
 - 生成、修改、翻译任务在执行期间持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。
 - Job 与 SSE 的状态和事件类型见 [design/state-models.md](design/state-models.md)，请求响应见 [design/api-conventions.md](design/api-conventions.md)。
 
@@ -86,6 +93,8 @@ sequenceDiagram
 - 常见问题用常见问题区块。
 - 数据写明来源；内容以知识库资料为准，不编造资料以外的事实。
 - 每个页面只有一个主标题，标题层级连续。
+- 模板已用对象 `title` 渲染 H1 的 `page` / `item` / `group` / `collection`：禁止再输出 `core/heading` 的 level 1；`contact-info.heading` 可空或与 `title` 不同。
+- `pageRole` 为 `home`，或使用 `no-chrome` 一类无模板 H1 的页面：允许可见主标题（含 `theme/hero`）。
 - 搜索结果标题不超过 60 个字符，摘要不超过 160 个字符。
 - 所有文字使用目标语言。
 
@@ -95,4 +104,4 @@ sequenceDiagram
 
 ## 7. 失败处理
 
-模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者校验不通过时，直接报错，Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。
+模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者二次校验仍不通过时，直接报错。单节点 Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。`generate_nodes` 下单个节点失败时，已成功写入的其他节点保留，父 Job 为 `failed`。

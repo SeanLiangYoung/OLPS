@@ -61,6 +61,10 @@ export const appConfig = {
   get aiModel(): string {
     return process.env.AI_MODEL?.trim() || 'deepseek-v4-pro'
   },
+  get aiOutlineModel(): string {
+    const outline = process.env.AI_OUTLINE_MODEL?.trim()
+    return outline || this.aiModel
+  },
   get aiApiKey(): string {
     return requireEnv('AI_API_KEY')
   },

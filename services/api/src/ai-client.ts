@@ -18,9 +18,13 @@ function getClient(): OpenAI {
 }
 
 /** 调用模型并要求返回 JSON 对象；输出被截断、为空或不是 JSON 时直接抛出。 */
-export async function completeJson(input: { system: string; user: string }): Promise<Record<string, unknown>> {
+export async function completeJson(input: {
+  system: string
+  user: string
+  model?: string
+}): Promise<Record<string, unknown>> {
   const completion = await getClient().chat.completions.create({
-    model: appConfig.aiModel,
+    model: input.model ?? appConfig.aiModel,
     messages: [
       { role: 'system', content: input.system },
       { role: 'user', content: input.user },

@@ -111,6 +111,7 @@ type JobEventType =
   | 'outline_completed'
   | 'block_completed'
   | 'node_completed'
+  | 'node_skipped'
   | 'node_failed'
   | 'job_completed'
   | 'job_failed'
@@ -145,6 +146,8 @@ type JobEvent = {
 
 - `eventId` 在单个 Job 内递增。
 - 客户端使用 `Last-Event-ID` 继续接收。
+- `job_started` 的 payload 可含 `nodeTotal`（本 Job 待处理节点数）。
+- `node_skipped` 的 payload 含 `nodeId` 与 `reason`。
 - `block_completed` 的 payload 含 `nodeId`、`blockId`、`blockType` 和已校验的 `props`。
 - `job_failed` 与 `node_failed` 的 payload 含 API 错误格式中的 `code`、`error` 和 `details`。
 

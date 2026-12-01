@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { BlockNode } from '@olps/domain'
 import { loadBlockRegistry,loadSiteModel } from '@olps/render'
 import { completeJson } from '../ai-client.js'
+import { appConfig } from '../config.js'
 import { ContentError,readContent,saveContentBatch,withContentTransaction,type ManagedContent,type ContentContext,type ContentKind } from '../content-sandbox.js'
 import { appendJobEvent,migrateJobEvents } from './events.js'
 import { jobRequestSchema,jobTypes,validateGeneratedContent,nodeRequestSchema,type CmsJobType,type CmsJobRequest,type GenerationNodeRequest } from './schema.js'
@@ -17,6 +18,10 @@ import {
 } from './propose-site-structure.js'
 import { shellContentFromNode } from './shell-content.js'
 import { normalizeSpecialPageSlug } from './normalize-special-page-slug.js'
+import { fieldShapeExamples,shapeExamplesForFields } from './field-shape-examples.js'
+import { finalizeGeneratedBlockProps,shouldRetryBlockValidation } from './generate-block.js'
+import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
+import { selectKnowledgeForNode } from './select-knowledge-for-node.js'
 
 type Snapshot={content:ManagedContent;revision:string}
 type KnowledgeAssetSnapshot={assetId:string;role:string|null;sourcePath:string;mimeType:string;caption:string|null;width:number|null;height:number|null}
@@ -127,8 +132,10 @@ function newContent(node:NonNullable<CmsJobRequest['node']>,locale:string):Manag
   return shellContentFromNode(node,locale)
 }
 
-export const cmsJobSystemPrompt='你为企业网站生成内容。只返回指定结构的 JSON 对象。事实以用户提供的知识库为准，禁止编造资料之外的事实。媒体字段只能引用清单中的资产，可使用 { assetId } 或已有 { mediaId }；按角色选用素材，禁止把 qr_code 等专用角色当作产品主图。保持对象标识、区块标识、区块类型和未要求修改的内容。使用指定语言，每页只有一个主标题，标题层级连续，搜索标题最多60个字符、摘要最多160个字符。'
+export const cmsJobSystemPrompt='你为企业网站生成内容。只返回指定结构的 JSON 对象。事实以用户提供的知识库为准，禁止编造资料之外的事实。媒体字段只能引用清单中的资产，可使用 { assetId } 或已有 { mediaId }；按角色选用素材，禁止把 qr_code 等专用角色当作产品主图。保持对象标识、区块标识、区块类型和未要求修改的内容。使用指定语言，每页只有一个主标题，标题层级连续，搜索标题最多60个字符、摘要最多160个字符。模板已用对象 title 渲染 H1 的 page/item/group/collection：禁止再输出 level 1 的 core/heading；contact-info.heading 可空或与 title 不同。pageRole 为 home 或使用 no-chrome 一类无模板 H1 的页面：允许可见主标题（含 theme/hero）。richtext/link/media 必须符合 fieldShapes 示例形状。'
 const system=cmsJobSystemPrompt
+
+type PendingTarget={content:ManagedContent;revision:string|null;node?:NonNullable<CmsJobRequest['node']>}
 
 export async function runCmsJob(context:ContentContext,jobId:string):Promise<void>{
   const started=await context.database.query("UPDATE jobs SET status='running',updated_at=NOW() WHERE job_id=$1 AND user_id=$2 AND draft_id=$3 AND status='queued' RETURNING *",[jobId,context.userId,context.draftId])
@@ -137,7 +144,6 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
   const snapshot=job.request as JobSnapshot
   const input=snapshot.input
   try{
-    await appendJobEvent(context.database,jobId,'job_started',{})
     await withContentTransaction(context,false,async client=>{
       const row=await client.query('SELECT * FROM site_drafts WHERE draft_id=$1',[context.draftId])
       assertDraftOrdinaryEditAllowed(row.rows[0])
@@ -147,8 +153,11 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
     const pluginIds=Object.entries(model.plugins.plugins).filter(([,plugin])=>plugin.enabled).map(([id])=>id)
     const registry=await loadBlockRegistry(reader,{themeId:model.appearance.themeId,enabledPluginIds:pluginIds})
     const catalogue=registry.list().map(block=>({type:block.type,name:block.name,description:block.description,fields:block.fields,accepts:block.accepts}))
+    const outlineCatalogue=registry.list().map(block=>({type:block.type,name:block.name,description:block.description,accepts:block.accepts,fieldTypes:block.fields.map(field=>field.type)}))
+    const linkIndex=buildGeneratedLinkIndex(model,input.locale)
     const prompt={request:input,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,company:model.settings.company,plugins:model.plugins,connectors:model.publishConfig.connectors,blocks:catalogue}
     if(job.type==='propose_site_structure'){
+      await appendJobEvent(context.database,jobId,'job_started',{})
       const existingPages=summarizeExistingPages(model,input.locale)
       const existingCollections=summarizeExistingCollections(model,input.locale)
       const result=await completeJson({system,user:JSON.stringify({
@@ -164,6 +173,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       return
     }
     if(job.type==='translate_strings'){
+      await appendJobEvent(context.database,jobId,'job_started',{})
       const source=snapshot.strings!.source as {strings:Record<string,string>}
       if(!source)throw new ContentError('NOT_FOUND')
       const result=await completeJson({system,user:JSON.stringify({...prompt,source,output:'{strings: {key: translated string}}'})})
@@ -185,7 +195,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
     const flatten=(nodes:GenerationNodeRequest[]):GenerationNodeRequest[]=>nodes.flatMap(node=>[node,...flatten(node.children??[])])
     const requests=job.type==='generate_nodes' ? flatten(input.nodes!) : job.type==='generate_node' ? [input.node!] : []
     if(new Set(requests.map(node=>node.nodeId)).size!==requests.length)throw new ContentError('VALIDATION_FAILED',{field:'nodeId'})
-    const pending:Array<{content:ManagedContent;revision:string|null;node?:NonNullable<CmsJobRequest['node']>}>=[]
+    const pending:PendingTarget[]=[]
     for(const node of requests){
       const created=newContent(node,input.locale)
       try{
@@ -207,9 +217,12 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         pending.push({content:created,revision:null,node})
       }
     }
-    pending.push(...snapshot.targets.map(target=>({...target})))
-    if(!pending.length&&job.type==='translate_site'){await finishJob(context,jobId,{nodeIds:[]});return}
+    for(const target of snapshot.targets){
+      pending.push(target)
+    }
+    if(!pending.length&&job.type==='translate_site'){await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:0});await finishJob(context,jobId,{nodeIds:[]});return}
     if(!pending.length)throw new ContentError('VALIDATION_FAILED',{field:'target'})
+    await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:pending.length})
     let failed=false
     for(const target of pending){
       const id=nodeId(target.content)
@@ -243,28 +256,77 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           content.locale=localized
           normalizeSpecialPageSlug(content)
         }else{
+          const nodeKnowledge=selectKnowledgeForNode({
+            documents:snapshot.knowledge,
+            title:target.node?.title??String(content.locale.title??''),
+            requirements:target.node?.requirements??input.instruction??'',
+          })
+          const nodePrompt={
+            request:input,
+            knowledge:nodeKnowledge,
+            knowledgeAssets:snapshot.knowledgeAssets,
+            company:model.settings.company,
+            plugins:model.plugins,
+            connectors:model.publishConfig.connectors,
+          }
           const outlineSchema=z.object({blocks:z.array(z.object({id:z.string(),type:z.string(),requirements:z.string()}).strict())}).strict()
-          const outlinePrompt={...prompt,content,node:target.node,output:'{blocks:[{id,type,requirements}]} 只返回区块大纲。每个元素只能包含 id、type、requirements 三个字符串字段，禁止返回 props、text、content、heading 等正文或属性。'}
-          let outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify(outlinePrompt)}))
+          const outlinePrompt={
+            ...nodePrompt,
+            blocks:outlineCatalogue,
+            fieldShapes:fieldShapeExamples,
+            content,
+            node:target.node,
+            output:'{blocks:[{id,type,requirements}]} 只返回区块大纲。每个元素只能包含 id、type、requirements 三个字符串字段，禁止返回 props、text、content、heading 等正文或属性。',
+          }
+          let outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify(outlinePrompt),model:appConfig.aiOutlineModel}))
           if(!outline.success){
-            outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify({...outlinePrompt,previousErrors:outline.error.issues,reminder:'上一次输出不是大纲格式，请只返回 {blocks:[{id,type,requirements}]}'})}))
+            outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify({...outlinePrompt,previousErrors:outline.error.issues,reminder:'上一次输出不是大纲格式，请只返回 {blocks:[{id,type,requirements}]}'}),model:appConfig.aiOutlineModel}))
             if(!outline.success)throw new ContentError('VALIDATION_FAILED',{field:'outline',issues:outline.error.issues})
           }
           await appendJobEvent(context.database,jobId,'outline_completed',{nodeId:id,outline:outline.data.blocks})
           const blocks:BlockNode[]=[]
+          const blockPropsSchema=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict()
           for(const definition of outline.data.blocks){
-            const blockPrompt={...prompt,content,block:definition,output:'{props:符合区块fields的对象,children:区块子树数组}'}
-            let blockResult=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().safeParse(await completeJson({system,user:JSON.stringify(blockPrompt)}))
-            if(!blockResult.success){
-              blockResult=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().safeParse(await completeJson({system,user:JSON.stringify({...blockPrompt,previousErrors:blockResult.error.issues})}))
-              if(!blockResult.success)throw new ContentError('VALIDATION_FAILED',{field:'block',blockId:definition.id,issues:blockResult.error.issues})
+            const registered=registry.get(definition.type)
+            if(!registered)throw new ContentError('VALIDATION_FAILED',{blockType:definition.type})
+            const fields=registered.fields
+            const fieldShapes=shapeExamplesForFields(fields)
+            const blockPrompt={
+              ...nodePrompt,
+              content,
+              block:{id:definition.id,type:definition.type,requirements:definition.requirements},
+              fields,
+              fieldShapes,
+              output:'{props:符合区块fields的对象,children:区块子树数组}',
             }
-            const block:BlockNode={id:definition.id,type:definition.type,props:blockResult.data.props,children:blockResult.data.children as BlockNode[]}
-            const candidate={...content,locale:{...content.locale,blocks:[block]}}
-            normalizeSpecialPageSlug(candidate)
-            await validateGeneratedContent(candidate,reader,model.appearance.themeId,pluginIds)
-            blocks.push(block)
-            await appendJobEvent(context.database,jobId,'block_completed',{nodeId:id,blockId:block.id,blockType:block.type,props:block.props})
+            let attempt=0
+            let previousValidation:Record<string,unknown>|undefined
+            let completedBlock:BlockNode|undefined
+            while(true){
+              const userPayload=previousValidation
+                ?{...blockPrompt,previousErrors:previousValidation,previousIssues:previousValidation,fieldShapes}
+                :blockPrompt
+              let blockResult=blockPropsSchema.safeParse(await completeJson({system,user:JSON.stringify(userPayload)}))
+              if(!blockResult.success){
+                blockResult=blockPropsSchema.safeParse(await completeJson({system,user:JSON.stringify({...blockPrompt,previousErrors:blockResult.error.issues,fieldShapes})}))
+                if(!blockResult.success)throw new ContentError('VALIDATION_FAILED',{field:'block',blockId:definition.id,issues:blockResult.error.issues})
+              }
+              const props=finalizeGeneratedBlockProps(blockResult.data.props,fields,linkIndex)
+              const block:BlockNode={id:definition.id,type:definition.type,props,children:blockResult.data.children as BlockNode[]}
+              const candidate={...content,locale:{...content.locale,blocks:[block]}}
+              normalizeSpecialPageSlug(candidate)
+              try{
+                await validateGeneratedContent(candidate,reader,model.appearance.themeId,pluginIds)
+                completedBlock=block
+                break
+              }catch(error){
+                if(!shouldRetryBlockValidation(attempt))throw error
+                previousValidation=error instanceof ContentError?error.details:{error:error instanceof Error?error.message:String(error)}
+                attempt+=1
+              }
+            }
+            blocks.push(completedBlock!)
+            await appendJobEvent(context.database,jobId,'block_completed',{nodeId:id,blockId:completedBlock!.id,blockType:completedBlock!.type,props:completedBlock!.props})
           }
           content.locale.blocks=blocks
         }
