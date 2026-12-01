@@ -191,7 +191,37 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
 }
 ```
 
-## 7. 示例 JSON（表行形状）
+## 7. 适配层
+
+API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的 `Phase1AuditInput`，再把 `Phase1AuditResult` 映射为报告字段。实现位于 `services/api/src/page-scoring/adapt-phase1-input.ts`。
+
+### 7.1 输入 `OlpsPhase1AdaptInput`
+
+| 字段 | 说明 |
+|------|------|
+| `html` | 必填；`renderTarget` 得到的页面 HTML |
+| `title` / `metaDescription` | 写入 HTML 的 `<title>` 与 `meta name="description"` |
+| `companyName` | 可选；写入 `compliancePages.brandName` |
+| `siteUrl` | 可选；写入 `finalUrl` |
+| `locale` | 内容语言（适配层本身不改评分规则） |
+| `compliancePages` | 可选同站补充页 HTML，与 `brandName` 合并后传给评分包 |
+
+适配层不伪造 `searchTerm` / `searchTerms`；无搜索词时由评分包走缺词路径。
+
+### 7.2 输出报告字段 `PageScoreReportFields`
+
+| 字段 | 来源 |
+|------|------|
+| `score` | `summary.phase1Score` |
+| `urgency` | `summary.urgency` |
+| `grade` | `summary.grade` |
+| `ruleVersion` | `summary.ruleVersion` |
+| `summary` | 完整 `Phase1AuditResult.summary` |
+| `breakdown` | `{ dimensions, strengths, improvements, projectedUplift, advice }` |
+
+调用顺序：`buildPhase1AuditInput` → `scorePhase1Audit` → `reportFieldsFromPhase1Result`，再写入 `page_score_reports`。
+
+## 8. 示例 JSON（表行形状）
 
 ```json
 {

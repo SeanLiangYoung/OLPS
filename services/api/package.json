@@ -31,6 +31,7 @@
     "@olps/builtin-themes": "0.1.0",
     "@olps/builtin-plugins": "0.1.0",
     "@olps/domain": "0.1.0",
+    "@olps/page-scoring": "0.1.0",
     "@olps/render": "0.1.0",
     "@olps/connectors": "0.1.0",
     "@olps/site-builder": "0.1.0",
