@@ -130,6 +130,16 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 
 入口：`runPageScore(context, input)`，`context` 为 `ContentContext`（含草稿 workspace 与数据库）。
 
+### 8.0 内容保存自动触发
+
+实现位置：`services/api/src/page-scoring/enqueue.ts`（`enqueuePageScoreAfterContentSave`）。
+
+挂点：`services/api/src/content-sandbox.ts` 中 `writeContent`（覆盖 `createContent` / `saveContent`）与 `saveContentBatch`。两者都在**事务提交成功之后**，对本次写入的每个 content（`ref` + `contentId` + `locale` + 新 `revision`）调用入队封装。
+
+调度方式：`queueMicrotask` 异步调用 `runPageScore({ ..., trigger: 'content_save' })`。评分失败只体现在报告 `failed`，**不会**回滚已提交的内容写入。
+
+`writeContentInTransaction` 本身仍只负责事务内写入；自动评分挂在其成功返回并完成外层 `COMMIT` 之后，避免评分读到未提交数据。
+
 ### 8.1 输入 `RunPageScoreInput`
 
 | 字段 | 说明 |
@@ -253,7 +263,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 
 - 为每个节点插入一条 `status=queued` 的 `page_score_reports` 记录，并创建对应 `jobs`（`type=score_nodes`）。
 - 返回 `jobId` 与新建的 `reportId` 列表。
-- `content_save` 路径由保存流程内部调用同一入队逻辑，不要求客户端直接打此接口。
+- `content_save` 路径由 `content-sandbox` 写入成功后内部调用 `enqueuePageScoreAfterContentSave` → `runPageScore`，不要求客户端直接打此接口；本节 `score_nodes` Job 为手动/批量入队通道（另分支实现）。
 
 响应示例：
 

@@ -53,32 +53,34 @@ it('runPageScore 对真实草稿页面完成评分，同 revision content_save �
       },
     })
 
-    const first = await runPageScore(context, {
-      draftId: context.draftId,
-      userId: context.userId,
-      ref: 'page',
-      contentId: pageId,
-      locale: 'en',
-      revision: created.revision,
-      trigger: 'content_save',
-    })
-    expect(first.status).toBe('completed')
-    expect(first.reportId).toMatch(/^psr_/)
+    // createContent 成功后会异步调度 content_save；等待该报告完成再断言
+    await expect
+      .poll(
+        async () => {
+          const report = await latestByContent(context.draftId, 'page', pageId, 'en', context.database)
+          return report?.status === 'completed' && report.revision === created.revision
+            ? report.reportId
+            : null
+        },
+        { timeout: 120000, interval: 200 },
+      )
+      .toMatch(/^psr_/)
 
     const completed = await latestByContent(context.draftId, 'page', pageId, 'en', context.database)
     expect(completed).toMatchObject({
-      reportId: first.reportId,
       status: 'completed',
       revision: created.revision,
       trigger: 'content_save',
       error: null,
     })
+    expect(completed?.reportId).toMatch(/^psr_/)
     expect(typeof completed?.score).toBe('number')
     expect(completed?.breakdown).toBeTruthy()
     expect(completed?.summary).toBeTruthy()
     expect(completed?.ruleVersion).toBeTruthy()
     expect(completed?.urgency).toMatch(/^(critical|high|medium|low)$/)
     expect(completed?.grade).toBeTruthy()
+    const first = { reportId: completed!.reportId, status: 'completed' as const }
 
     const countAfterFirst = Number(
       (await context.database.query('SELECT count(*)::int AS n FROM page_score_reports WHERE draft_id=$1 AND content_id=$2', [
