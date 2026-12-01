@@ -44,7 +44,7 @@ async function requestBinary<E extends Env>(
   const response = await target.request(path, {
     method,
     headers,
-    body: options.body,
+    body: options.body ? Buffer.from(options.body) : undefined,
   })
   const text = await response.text()
   let body: Record<string, unknown> = {}

@@ -89,7 +89,10 @@ it('createContent / saveContent / saveContentBatch 成功后自动触发 content
 
     const changed = structuredClone(created.content)
     changed.locale.title = 'Updated industrial mini excavator for buyers'
-    changed.locale.seo.title = changed.locale.title
+    changed.locale.seo = {
+      ...(changed.locale.seo as Record<string, unknown>),
+      title: changed.locale.title,
+    }
     const saved = await saveContent(context, pageId, changed, created.revision)
     expect(saved.revision).not.toBe(created.revision)
     const afterSave = await waitForScoreReport(context, pageId, saved.revision)
