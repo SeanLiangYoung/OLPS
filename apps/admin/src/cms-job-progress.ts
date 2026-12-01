@@ -8,6 +8,15 @@ export type JobProgressCounts = {
   nodeTotal: number
   currentNodeId: string | null
   lastFailureSummary: string
+  /** 本次任务中生成失败的节点，用于结构表迫切程度标红 */
+  failedNodeIds: string[]
+}
+
+export type GenerationScoreOverlay = {
+  urgency?: string | null
+  status?: string
+  score?: number | null
+  generationFailed?: boolean
 }
 
 export type JobProgressStored = JobProgressCounts & {
@@ -49,7 +58,30 @@ export function emptyJobProgress(nodeTotal = 0): JobProgressCounts {
     nodeTotal,
     currentNodeId: null,
     lastFailureSummary: '',
+    failedNodeIds: [],
   }
+}
+
+/** 把生成失败节点叠到评分色点上：失败 → critical（红） */
+export function mergeGenerationFailuresIntoScores<T extends GenerationScoreOverlay>(
+  scores: Record<string, T>,
+  failedNodeIds: string[],
+): Record<string, T | (T & { urgency: 'critical'; status: 'failed'; generationFailed: true })> {
+  if (!failedNodeIds.length) return scores
+  const next: Record<string, T | (T & { urgency: 'critical'; status: 'failed'; generationFailed: true })> = {
+    ...scores,
+  }
+  for (const nodeId of failedNodeIds) {
+    const previous = scores[nodeId]
+    next[nodeId] = {
+      ...(previous ?? ({} as T)),
+      urgency: 'critical',
+      status: 'failed',
+      score: previous?.score ?? null,
+      generationFailed: true,
+    }
+  }
+  return next
 }
 
 export function endedNodeCount(counts: Pick<JobProgressCounts, 'completed' | 'failed' | 'skipped'>): number {
@@ -115,7 +147,7 @@ export function applyJobProgressEvent(
   options?: { failureText?: (payload: Record<string, unknown>) => string },
 ): JobProgressCounts {
   const payload = event.payload
-  const next: JobProgressCounts = { ...state }
+  const next: JobProgressCounts = { ...state, failedNodeIds: [...state.failedNodeIds] }
   switch (event.type) {
     case 'job_started': {
       if (typeof payload.nodeTotal === 'number' && Number.isFinite(payload.nodeTotal) && payload.nodeTotal >= 0) {
@@ -130,13 +162,19 @@ export function applyJobProgressEvent(
     }
     case 'node_completed': {
       const nodeId = payloadNodeId(payload)
-      if (nodeId) next.currentNodeId = nodeId
+      if (nodeId) {
+        next.currentNodeId = nodeId
+        next.failedNodeIds = next.failedNodeIds.filter((id) => id !== nodeId)
+      }
       next.completed += 1
       return next
     }
     case 'node_failed': {
       const nodeId = payloadNodeId(payload)
-      if (nodeId) next.currentNodeId = nodeId
+      if (nodeId) {
+        next.currentNodeId = nodeId
+        if (!next.failedNodeIds.includes(nodeId)) next.failedNodeIds = [...next.failedNodeIds, nodeId]
+      }
       next.failed += 1
       const text = options?.failureText
         ? options.failureText(payload)
@@ -177,6 +215,9 @@ export function parseJobProgressStored(raw: string | null): JobProgressStored {
     nodeTotal: typeof parsed.nodeTotal === 'number' ? parsed.nodeTotal : 0,
     currentNodeId: typeof parsed.currentNodeId === 'string' ? parsed.currentNodeId : null,
     lastFailureSummary: typeof parsed.lastFailureSummary === 'string' ? parsed.lastFailureSummary : '',
+    failedNodeIds: Array.isArray(parsed.failedNodeIds)
+      ? parsed.failedNodeIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [],
   }
 }
 
@@ -190,5 +231,6 @@ export function serializeJobProgressStored(state: JobProgressStored): string {
     nodeTotal: state.nodeTotal,
     currentNodeId: state.currentNodeId,
     lastFailureSummary: state.lastFailureSummary,
+    failedNodeIds: state.failedNodeIds,
   })
 }

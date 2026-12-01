@@ -6,6 +6,8 @@ export type GenerationTreeScoreSummary = {
   urgency?: string | null
   status?: string
   score?: number | null
+  /** 本轮 generate_nodes 失败，迫切程度强制红点 */
+  generationFailed?: boolean
 }
 
 const props = defineProps<{
@@ -59,6 +61,7 @@ function isScorePending(summary: GenerationTreeScoreSummary | undefined): boolea
 }
 
 function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): string {
+  if (summary?.generationFailed) return urgencyDotColor('critical')
   if (isScorePending(summary)) return urgencyDotColor(null)
   const urgency = summary?.urgency
   if (
@@ -70,6 +73,20 @@ function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): strin
     return urgencyDotColor(urgency as PageScoreUrgency)
   }
   return urgencyDotColor(null)
+}
+
+function urgencyTitle(summary: GenerationTreeScoreSummary | undefined): string {
+  if (summary?.generationFailed) return '生成失败'
+  if (isScorePending(summary)) return summary?.status ?? '评分进行中'
+  if (summary?.urgency) return `迫切程度 ${summary.urgency}`
+  return summary?.status ?? '无评分报告'
+}
+
+function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): string {
+  if (summary?.generationFailed) return '生成失败'
+  if (isScorePending(summary)) return '评分进行中'
+  if (summary?.urgency) return `迫切程度 ${summary.urgency}`
+  return '无评分报告'
 }
 </script>
 <template>
@@ -100,17 +117,14 @@ function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): strin
         <template #default="{ row }">
           <span
             class="urgency-dot"
-            :class="{ 'urgency-dot-pending': isScorePending(scoreFor(row.nodeId)) }"
+            :class="{
+              'urgency-dot-pending':
+                isScorePending(scoreFor(row.nodeId)) && !scoreFor(row.nodeId)?.generationFailed,
+            }"
             :style="{ backgroundColor: urgencyColorFor(scoreFor(row.nodeId)) }"
-            :title="scoreFor(row.nodeId)?.status ?? '无评分报告'"
+            :title="urgencyTitle(scoreFor(row.nodeId))"
             role="img"
-            :aria-label="
-              isScorePending(scoreFor(row.nodeId))
-                ? '评分进行中'
-                : scoreFor(row.nodeId)?.urgency
-                  ? `迫切程度 ${scoreFor(row.nodeId)?.urgency}`
-                  : '无评分报告'
-            "
+            :aria-label="urgencyAriaLabel(scoreFor(row.nodeId))"
           />
         </template>
       </el-table-column>

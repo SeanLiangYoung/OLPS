@@ -29,6 +29,7 @@ import {
   findNodeTitle,
   jobProgressPercent,
   jobTerminalStatusText,
+  mergeGenerationFailuresIntoScores,
   parseJobProgressStored,
   serializeJobProgressStored,
   type JobProgressCounts,
@@ -82,6 +83,16 @@ const connection = ref('')
 const sending = ref(false)
 const selectedNodeIds = ref<string[]>([])
 const jobProgressState = ref<JobProgressCounts>(emptyJobProgress())
+/** 关闭进度卡片后仍保留，供结构表红点；下次开始生成时清空 */
+const stickyFailedNodeIds = ref<string[]>([])
+const treeScores = computed(() =>
+  mergeGenerationFailuresIntoScores(
+    contentScores.value,
+    jobProgressState.value.failedNodeIds.length
+      ? jobProgressState.value.failedNodeIds
+      : stickyFailedNodeIds.value,
+  ),
+)
 const basicBefore = ref<BasicInfoSnapshot | null>(null)
 const basicAfter = ref<BasicInfoSnapshot | null>(null)
 const basicRevisions = ref<BasicInfoRevisions | null>(null)
@@ -379,7 +390,9 @@ async function monitor(jobId: string, current: number) {
     nodeTotal: saved.nodeTotal,
     currentNodeId: saved.currentNodeId,
     lastFailureSummary: saved.lastFailureSummary,
+    failedNodeIds: saved.failedNodeIds,
   }
+  if (saved.failedNodeIds.length) stickyFailedNodeIds.value = [...saved.failedNodeIds]
   while (!abort.signal.aborted && current === generation) {
     try {
       const response = await fetch(`/api/jobs/${jobId}/events`, {
@@ -419,6 +432,7 @@ async function monitor(jobId: string, current: number) {
           jobProgressState.value = applyJobProgressEvent(jobProgressState.value, event, {
             failureText: (payload) => failureTextFromPayload(payload, businessError),
           })
+          stickyFailedNodeIds.value = [...jobProgressState.value.failedNodeIds]
           if (event.type === 'job_failed') {
             error.value = businessError(event.payload)
           }
@@ -575,6 +589,7 @@ async function start() {
       ? countGenerationNodes(selectedNodes)
       : 0
   jobProgressState.value = emptyJobProgress(requestNodeTotal)
+  if (generatingNodes.value || scoringNodes.value) stickyFailedNodeIds.value = []
   try {
     const request: Record<string, unknown> = {
       draftId: selectedDraftIdState.value,
@@ -930,7 +945,7 @@ const saveStructureDisabled = computed(
         <CmsGenerationTree
           :nodes="nodes"
           :disabled="active"
-          :scores="contentScores"
+          :scores="treeScores"
           :collections="[
             ...collections,
             ...nodes

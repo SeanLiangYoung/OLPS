@@ -8,6 +8,7 @@ import {
   findNodeTitle,
   jobProgressPercent,
   jobTerminalStatusText,
+  mergeGenerationFailuresIntoScores,
   parseJobProgressStored,
   serializeJobProgressStored,
   truncateFailureText,
@@ -120,7 +121,50 @@ describe('applyJobProgressEvent', () => {
       areas: 1,
       currentNodeId: 'c',
       lastFailureSummary: 'props 校验失败',
+      failedNodeIds: ['b'],
     })
+  })
+
+  it('node_failed 记录节点，node_completed 同一节点时从失败列表移除', () => {
+    let state = emptyJobProgress(2)
+    state = applyJobProgressEvent(state, {
+      type: 'node_failed',
+      payload: { nodeId: 'x', error: 'VALIDATION_FAILED' },
+    })
+    expect(state.failedNodeIds).toEqual(['x'])
+    state = applyJobProgressEvent(state, { type: 'node_completed', payload: { nodeId: 'x' } })
+    expect(state.failedNodeIds).toEqual([])
+  })
+})
+
+describe('mergeGenerationFailuresIntoScores', () => {
+  it('失败节点覆盖为 critical 红色迫切程度，并标记 generationFailed', () => {
+    const merged = mergeGenerationFailuresIntoScores(
+      {
+        a: { urgency: 'low', status: 'completed', score: 90 },
+        b: { urgency: 'medium', status: 'completed', score: 70 },
+      },
+      ['b'],
+    )
+    expect(merged.a).toEqual({ urgency: 'low', status: 'completed', score: 90 })
+    expect(merged.b).toEqual({
+      urgency: 'critical',
+      status: 'failed',
+      score: 70,
+      generationFailed: true,
+    })
+  })
+})
+
+describe('parseJobProgressStored failedNodeIds', () => {
+  it('往返保存 failedNodeIds；旧数据缺省为空数组', () => {
+    const stored = {
+      ...emptyJobProgress(2),
+      after: 4,
+      failedNodeIds: ['n-fail'],
+    }
+    expect(parseJobProgressStored(serializeJobProgressStored(stored)).failedNodeIds).toEqual(['n-fail'])
+    expect(parseJobProgressStored(JSON.stringify({ after: 1 })).failedNodeIds).toEqual([])
   })
 })
 

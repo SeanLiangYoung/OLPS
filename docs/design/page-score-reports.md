@@ -287,7 +287,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 - 运营在结构表勾选节点后，通过顶部「开始处理」发起 `POST /api/jobs/score_nodes`；请求体为勾选后的 `GenerationNode` 树（`filterSelectedGenerationNodes`），字段为 `{ draftId, locale, nodes }`。
 - 未勾选任何节点时，「开始处理」禁用，不发出请求。
 - 结构区仍保留「生成所选内容」按钮；重新评分通过操作下拉与顶部「开始处理」发起。
-- 结构表增加「迫切程度」列：按节点 `contentId`（与结构 `nodeId` 一致）展示 `urgency` 色点。无报告为灰 `#c0c4cc`；`critical` / `high` 为红 `#f56c6c`；`medium` 为黄 `#e6a23c`；`low` 为绿 `#67c23a`。`queued` / `running` 使用脉冲灰点。
+- 结构表增加「迫切程度」列：按节点 `contentId`（与结构 `nodeId` 一致）展示 `urgency` 色点。无报告为灰 `#c0c4cc`；`critical` / `high` 为红 `#f56c6c`；`medium` 为黄 `#e6a23c`；`low` 为绿 `#67c23a`。`queued` / `running` 使用脉冲灰点。本轮生成任务的 `node_failed` 叠加强制 `critical` 红点（悬停「生成失败」），优先于已有评分色。
 - 页面在当前草稿与语言下请求 `GET /api/drafts/:draftId/content-scores?locale=`，建成 `Record<nodeId, summary>` 传给结构表；存在 `queued` / `running` 时短轮询；`score_nodes` Job 结束后立即刷新。
 
 ## 10. Admin 页面管理
