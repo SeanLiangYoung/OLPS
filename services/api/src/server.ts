@@ -22,8 +22,9 @@ async function main(): Promise<void> {
   void resumeCmsInitializations()
   startDailyMarketingSync()
   startInquiryDeliveries()
-  serve({ fetch: app.fetch, port: appConfig.port, hostname: '127.0.0.1' }, (info) => {
-    console.log(`OLPS API listening on http://127.0.0.1:${info.port}`)
+  const host = process.env.API_HOST?.trim() || '127.0.0.1'
+  serve({ fetch: app.fetch, port: appConfig.port, hostname: host }, (info) => {
+    console.log(`OLPS API listening on http://${host}:${info.port}`)
   })
 }
 

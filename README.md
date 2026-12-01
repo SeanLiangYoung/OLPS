@@ -10,16 +10,43 @@ Open Landing Page System（OLPS）是一个 AI 原生的网站管理系统，基
 
 完整环境清单与配置交接要求见[环境与前置条件](docs/environment-prerequisites.md)。
 
-需要 Node.js 24 或更新版本、npm、Git 和 PostgreSQL。`isolated-vm` 使用原生模块，安装环境需要 Python 和 C++ 编译工具；Windows 使用 Visual Studio Build Tools，macOS 使用 Xcode Command Line Tools。合并冲突处理需要可用的 Cursor Agent。
+默认通过 Docker Compose 启动 PostgreSQL、远端、知识库、管理 API 与管理后台。本机需要 Docker Desktop（或兼容的 Docker Engine）与 Docker Compose。复制环境文件并填写密钥后启动：
 
 ```powershell
-docker compose up -d
+copy .env.example .env
+npm run docker:up
+```
+
+必须配置 `CREDENTIALS_ENCRYPTION_KEY`（32 字节随机值的 Base64 编码，保存后保持稳定）与 `AI_API_KEY`。其余变量说明见 `.env.example` 与 [docs/model-defaults.md](docs/model-defaults.md)。若本机 `.env` 里 `REMOTE_DATA_ROOT` 使用了绝对路径，请额外设置 `DOCKER_REMOTE_DATA_ROOT` 为相对仓库根、且位于 `.intermediate` 下的路径，供容器挂载使用。
+
+`docker compose` 会在容器网络内把 `DATABASE_URL`、`REMOTE_SERVICE_URL`、`KNOWLEDGE_SERVICE_URL` 指到服务名；浏览器访问地址保持：
+
+| 服务 | 地址 |
+|------|------|
+| 管理后台 | http://127.0.0.1:5173 |
+| 管理 API | http://127.0.0.1:8787 |
+| 远端 | http://127.0.0.1:8790 |
+| 知识库 | http://127.0.0.1:19828 |
+| PostgreSQL | `127.0.0.1:5434` |
+
+API 容器启动时会先执行 `upgrade`，再监听服务。查看日志：`npm run docker:logs`。停止：`npm run docker:down`。
+
+浏览器打开 `http://127.0.0.1:5173`：注册或登录 → 在「我的网站」创建或选择网站 → 编辑内容、配置外观与插件 → 预览和发布。
+
+协作模型说明见 [docs/site-collaboration.md](docs/site-collaboration.md)；草稿预览见 [services/api/docs/preview-access.md](services/api/docs/preview-access.md)。知识库设计见 [docs/design/knowledge-service.md](docs/design/knowledge-service.md)。Legacy 库迁移步骤见 [docs/migration-rehearsal.md](docs/migration-rehearsal.md) 与 [services/api/docs/README.md](services/api/docs/README.md)。
+
+### 本机进程启动
+
+需要在容器外直接跑 Node 进程时使用本小节。需要 Node.js 24 或更新版本、npm、Git；PostgreSQL 仍可用 `docker compose up -d postgres` 单独启动。`isolated-vm` 使用原生模块，安装环境需要 Python 和 C++ 编译工具；Windows 使用 Visual Studio Build Tools，macOS 使用 Xcode Command Line Tools。合并冲突处理需要可用的 Cursor Agent。
+
+```powershell
+docker compose up -d postgres
 copy .env.example .env
 npm ci
 npm run build
 ```
 
-管理 API（`@olps/api`）启动时从仓库根目录加载 `.env`。必须配置 `CREDENTIALS_ENCRYPTION_KEY`，内容为32字节随机值的 Base64 编码；密钥需要稳定保存，现有加密凭据依赖该密钥。AI 使用 `AI_API_KEY`、`AI_BASE_URL` 和 `AI_MODEL`，默认模型配置见 [docs/model-defaults.md](docs/model-defaults.md)。Google、Meta 和邮件通知的环境变量列在 `.env.example`。远端服务（`@olps/remote`）由启动终端提供 `REMOTE_SERVICE_TOKEN`、`REMOTE_PUBLIC_BASE_URL`、`REMOTE_DATA_ROOT`。
+管理 API（`@olps/api`）启动时从仓库根目录加载 `.env`。远端服务（`@olps/remote`）由启动终端提供 `REMOTE_SERVICE_TOKEN`、`REMOTE_PUBLIC_BASE_URL`、`REMOTE_DATA_ROOT`。
 
 在**仓库根目录**打开四个 PowerShell 终端。在每个终端分别定义根路径；远端与知识库各自使用服务间令牌（可与 `.env` 中对应变量一致）：
 
@@ -74,10 +101,6 @@ npm run dev -w @olps/api
 Set-Location $Root
 npm run dev -w @olps/admin
 ```
-
-浏览器打开 `http://127.0.0.1:5173`：注册或登录 → 在「我的网站」创建或选择网站 → 编辑内容、配置外观与插件 → 预览和发布。
-
-协作模型说明见 [docs/site-collaboration.md](docs/site-collaboration.md)；草稿预览见 [services/api/docs/preview-access.md](services/api/docs/preview-access.md)。知识库设计见 [docs/design/knowledge-service.md](docs/design/knowledge-service.md)。Legacy 库迁移步骤见 [docs/migration-rehearsal.md](docs/migration-rehearsal.md) 与 [services/api/docs/README.md](services/api/docs/README.md)。
 
 ## 测试
 

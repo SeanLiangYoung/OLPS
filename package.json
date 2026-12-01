@@ -9,6 +9,9 @@
   "scripts": {
     "build": "npm run build -w @olps/domain && npm run build -w @olps/render && npm run build -w @olps/plugin-runtime && npm run build -w @olps/tracking-runtime && npm run build -w @olps/builtin-themes && npm run build -w @olps/builtin-plugins && npm run build -w @olps/sync && npm run build -w @olps/site-builder && npm run build -w @olps/connectors && npm run build -w @olps/remote && npm run build -w @olps/knowledge && npm run build -w @olps/api && npm run build -w @olps/admin",
     "typecheck": "npm run build -w @olps/domain && npm run build -w @olps/render && npm run build -w @olps/plugin-runtime && npm run build -w @olps/tracking-runtime && npm run build -w @olps/builtin-themes && npm run build -w @olps/builtin-plugins && npm run build -w @olps/sync && npm run build -w @olps/site-builder && npm run build -w @olps/connectors && npm run typecheck:test -w @olps/api && npm run typecheck -w @olps/admin",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f",
     "dev:api": "npm run dev -w @olps/api",
     "dev:remote": "npm run dev -w @olps/remote",
     "dev:knowledge": "npm run dev -w @olps/knowledge",

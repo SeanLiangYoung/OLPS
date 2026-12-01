@@ -17,7 +17,7 @@
 | `package.json` build/test 脚本 | 修改后复用 | 按 `domain → render/runtime/connectors → site-builder → sync → remote → api → admin` 增加新包 |
 | `package-lock.json` | 修改后复用 | 由 npm 安装依赖更新 |
 | `.env.example` | 修改后复用 | 增加凭据加密、媒体、主题、插件、连接器和发布目标配置 |
-| `docker-compose.yml` | 修改后复用 | PostgreSQL 服务保持，按真实集成测试需要补充服务 |
+| `docker-compose.yml` | 修改后复用 | 默认启动 PostgreSQL、remote、knowledge、api、admin |
 
 ## 2. `packages/domain`
 

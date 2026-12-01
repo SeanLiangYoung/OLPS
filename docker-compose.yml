@@ -9,6 +9,127 @@ services:
       - "5434:5432"
     volumes:
       - olps_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U olps -d olps"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  remote:
+    build:
+      context: .
+      target: app
+    command: ["node", "services/remote/dist/server.js"]
+    env_file:
+      - .env
+    environment:
+      REMOTE_HOST: 0.0.0.0
+      REMOTE_PORT: "8790"
+      REMOTE_PUBLIC_BASE_URL: http://127.0.0.1:8790
+      # 覆盖本机绝对路径；相对仓库根，须位于挂载的 .intermediate 下
+      REMOTE_DATA_ROOT: ${DOCKER_REMOTE_DATA_ROOT:-.intermediate/remote-data}
+    ports:
+      - "8790:8790"
+    volumes:
+      - ./.intermediate:/app/.intermediate
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8790/').then(()=>process.exit(0)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  knowledge:
+    build:
+      context: .
+      target: app
+    command: ["node", "services/knowledge/dist/server.js"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://olps:olps@postgres:5432/olps
+      KNOWLEDGE_HOST: 0.0.0.0
+      KNOWLEDGE_PORT: "19828"
+    ports:
+      - "19828:19828"
+    volumes:
+      - ./.intermediate:/app/.intermediate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:19828/health',{headers:{Authorization:'Bearer '+process.env.KNOWLEDGE_SERVICE_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  api:
+    build:
+      context: .
+      target: app
+    command:
+      [
+        "sh",
+        "-c",
+        "node services/api/dist/upgrade.js && exec node services/api/dist/server.js",
+      ]
+    env_file:
+      - .env
+    environment:
+      API_HOST: 0.0.0.0
+      PORT: "8787"
+      DATABASE_URL: postgres://olps:olps@postgres:5432/olps
+      REMOTE_SERVICE_URL: http://remote:8790
+      KNOWLEDGE_SERVICE_URL: http://knowledge:19828
+      PUBLIC_API_BASE_URL: http://127.0.0.1:8787
+      ADMIN_PUBLIC_BASE_URL: http://127.0.0.1:5173
+      OAUTH_REDIRECT_BASE_URL: http://127.0.0.1:8787
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./.intermediate:/app/.intermediate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      remote:
+        condition: service_healthy
+      knowledge:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  admin:
+    build:
+      context: .
+      target: admin
+    ports:
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   olps_pg:

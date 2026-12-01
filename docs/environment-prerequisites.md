@@ -4,7 +4,13 @@
 
 ## 1. 本机工具与系统
 
-基础运行需要：
+默认 Docker 运行需要：
+
+- Docker Desktop（或兼容的 Docker Engine）与 Docker Compose。
+- 仓库根目录 `.env`（由 `.env.example` 复制并填写密钥）。
+- 可读写的 `.intermediate` 目录（Compose 挂载到容器，保存网站、预览、远端与知识库资料）。
+
+本机进程启动与完整自动测试另外需要：
 
 - Node.js 24 或更新版本，配套 npm；项目使用 npm workspaces。
 - Git，可供服务创建网站仓库、保存版本和执行协作操作。
@@ -28,11 +34,14 @@
 ## 2. 三个服务与数据库
 
 - 管理 API：默认 `127.0.0.1:8787`，处理账号、内容、预览、询盘、任务和发布。
-- 管理后台：开发环境默认 `127.0.0.1:5173`，通过 Vite 代理访问 API。
+- 管理后台：默认 `127.0.0.1:5173`；Docker 由 nginx 反代 `/api`、`/p`、`/preview-access`，本机 Vite 开发代理同样转发这些路径。
 - 独立远端服务：默认端口 `8790`，接收网站 Git bundle，保存发布版本并提供静态网站。
+- 知识库服务：默认端口 `19828`。
 - PostgreSQL：默认主机地址 `127.0.0.1:5434`。开发库示例名称为 `olps`，专用测试库为 `olps_test_api`。
 
-管理 API 和独立升级命令读取仓库根目录 `.env`。远端服务需要在启动终端设置环境变量。后台开发代理通过启动终端的 `OLPS_API_PROXY_URL` 指向 API，默认使用 `http://127.0.0.1:8787`。
+默认用 `npm run docker:up`（即 `docker compose up -d --build`）同时启动以上服务。Compose 在容器网络内把数据库与服务间 URL 指到服务名；浏览器侧 `PUBLIC_API_BASE_URL`、`ADMIN_PUBLIC_BASE_URL`、`REMOTE_PUBLIC_BASE_URL` 仍使用本机可访问地址。
+
+管理 API 和独立升级命令读取仓库根目录 `.env`。本机进程启动远端时需要在启动终端设置环境变量。后台 Vite 开发代理通过 `OLPS_API_PROXY_URL` 指向 API，默认 `http://127.0.0.1:8787`。
 
 使用其他端口时，分别核对 `PORT`、`PUBLIC_API_BASE_URL`、`ADMIN_PUBLIC_BASE_URL`、`REMOTE_SERVICE_URL`、`REMOTE_PUBLIC_BASE_URL` 和后台代理地址。浏览器测试另用 `OLPS_API_URL`、`OLPS_ADMIN_URL` 指定实际服务地址。
 
@@ -61,15 +70,22 @@
 
 ## 4. 安装、独立升级和启动顺序
 
-在仓库根目录安装并构建：
+默认 Docker 启动（构建镜像并拉起全部服务；API 容器启动时自动执行 upgrade）：
 
 ```bash
-docker compose up -d
+cp .env.example .env
+npm run docker:up
+```
+
+本机进程启动时，在仓库根目录安装并构建：
+
+```bash
+docker compose up -d postgres
 npm ci --include=optional
 npm run build
 ```
 
-完成 `.env` 配置并启动远端服务后，在 API 停止期间执行：
+完成 `.env` 配置并启动远端与知识库后，在 API 停止期间执行：
 
 ```bash
 npm run upgrade -w @olps/api
@@ -84,7 +100,7 @@ node services/api/dist/upgrade.js
 
 升级命令负责数据库结构初始化、旧网站转换和业务资料升级。全部成功后保存 `cms_upgrade_state` 完成记录。服务启动只检查完成记录；未升级、升级未完成或版本不匹配时立即退出。
 
-开发时 API 使用 `npm run dev -w @olps/api`，后台使用 `npm run dev -w @olps/admin`。远端终端的完整启动方式见根 [README.md](../README.md#本地运行)。
+本机开发时 API 使用 `npm run dev -w @olps/api`，后台使用 `npm run dev -w @olps/admin`。完整本机进程启动方式见根 [README.md](../README.md#本机进程启动)。
 
 启动完成后检查 `GET /api/health` 返回 `{"ok":true}`，浏览器打开管理后台并注册或登录。首次创建网站需要等待初始化完成，随后可以维护内容、预览和发布。
 
