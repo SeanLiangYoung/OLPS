@@ -128,8 +128,8 @@ stateDiagram-v2
 - Job 创建时保存请求快照、`userId`、`siteId`、`draftId` 和幂等键。
 - 执行器开始前重新检查权限与草稿状态。
 - `propose_site_structure` 只写 Job 结果，不修改草稿。
-- 其他内容 Job 在模型输出、Schema 校验和全部文件准备完成后取得草稿写入锁；只有全部文件写入和索引更新成功，Job 才能变为 `completed`。
-- `generate_nodes` 的单个节点可以独立失败。所有可生成节点完成后，若存在失败节点，父 Job 为 `failed`，成功节点保持已写入状态；重试请求只包含失败节点。
+- 单目标内容 Job（如 `generate_node`、`revise_node`）在模型输出与 Schema 校验完成后取得草稿写入锁，写入与索引更新成功后 Job 才可为 `completed`。
+- `generate_nodes`：目标须已在草稿磁盘上存在。每个节点生成并校验成功后立即短锁写入该节点并发出 `node_completed`（表示该节点已落盘），不等待整批结束；模型调用期间不持锁。单个节点可独立失败（`node_failed`）并继续后续节点。全部可处理节点跑完后，若存在失败节点，父 Job 为 `failed`，已 `node_completed` 的节点保持已写入；重试请求只包含失败节点。进程中断时，已 `node_completed` 的节点保留在磁盘。
 - `revise_node` 与 `rewrite_block` 使用创建 Job 时读取的对象 `revision`。写入前 revision 变化则 Job 失败并返回 `REVISION_CONFLICT`。
 
 ### 5.1 SSE 事件

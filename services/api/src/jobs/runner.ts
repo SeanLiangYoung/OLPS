@@ -9,6 +9,7 @@ import { appendJobEvent,migrateJobEvents } from './events.js'
 import { jobRequestSchema,jobTypes,validateGeneratedContent,nodeRequestSchema,type CmsJobType,type CmsJobRequest,type GenerationNodeRequest } from './schema.js'
 import { assertDraftOrdinaryEditAllowed } from '../draft-ordinary-edit-guard.js'
 import { promoteKnowledgeAssets } from '../promote-knowledge-assets.js'
+import { contentNodeId, persistGeneratedNode } from './persist-generated-node.js'
 import { sourceHashFor,canonicalJson } from './source-hash.js'
 import {
   ensureProposedSiteStructure,
@@ -128,7 +129,7 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
   })
 }
 
-function nodeId(content:ManagedContent):string{return String(content.meta[`${content.ref}Id`])}
+function nodeId(content:ManagedContent):string{return contentNodeId(content)}
 function newContent(node:NonNullable<CmsJobRequest['node']>,locale:string):ManagedContent{
   return shellContentFromNode(node,locale)
 }
@@ -250,6 +251,8 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         pending.push({content,revision:existing.revision,node})
       }catch(error){
         if(!(error instanceof ContentError&&error.code==='NOT_FOUND'))throw error
+        // generate_nodes 要求目标已在磁盘（通常来自 save-structure）；禁止本 Job 内无空壳新建
+        if(job.type==='generate_nodes')throw new ContentError('NOT_FOUND',{nodeId:node.nodeId,ref:node.ref})
         normalizeSpecialPageSlug(created)
         pending.push({content:created,revision:null,node})
       }
@@ -369,59 +372,28 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         }
         normalizeSpecialPageSlug(content)
         await validateGeneratedContent(content,reader,model.appearance.themeId,pluginIds)
-        prepared.push({content,revision:target.revision})
+        if(job.type==='generate_nodes'){
+          await persistGeneratedNode(context,{
+            jobId,
+            siteId:String(job.site_id),
+            content,
+            revision:target.revision,
+          })
+        }else{
+          prepared.push({content,revision:target.revision})
+        }
       }catch(error){
         if(job.type!=='generate_nodes')throw error
         failed=true
         await appendJobEvent(context.database,jobId,'node_failed',{nodeId:id,...failure(error)})
       }
     }
-    const siteId=String(job.site_id)
-    for(let index=0;index<prepared.length;index++){
-      const change=prepared[index]
-      prepared[index]={...change,content:await promoteKnowledgeAssets(context,siteId,change.content)}
-    }
-    if(job.type==='generate_nodes'){
-      const key=(content:ManagedContent)=>`${content.ref}:${nodeId(content)}`
-      const byKey=new Map(prepared.map(change=>[key(change.content),change]))
-      const links=new Map([...byKey.keys()].map(id=>[id,new Set<string>()]))
-      const inspect=(owner:string,value:unknown):void=>{
-        if(Array.isArray(value)){for(const child of value)inspect(owner,child);return}
-        if(!value||typeof value!=='object')return
-        const record=value as Record<string,unknown>
-        const reference=typeof record.ref==='string'&&typeof record.id==='string'?`${record.ref}:${record.id}`:null
-        if(reference&&byKey.has(reference)){links.get(owner)!.add(reference);links.get(reference)!.add(owner)}
-        for(const child of Object.values(record))inspect(owner,child)
+    if(prepared.length){
+      const siteId=String(job.site_id)
+      for(let index=0;index<prepared.length;index++){
+        const change=prepared[index]
+        prepared[index]={...change,content:await promoteKnowledgeAssets(context,siteId,change.content)}
       }
-      for(const change of prepared){
-        const content=change.content
-        const owner=key(content)
-        inspect(owner,content)
-        const dependencies=[...(content.collectionId?[`collection:${content.collectionId}`]:[]),...[content.meta.parentGroupId,content.meta.primaryGroupId,...(Array.isArray(content.meta.groupIds)?content.meta.groupIds:[])].filter(Boolean).map(id=>`group:${id}`)]
-        for(const dependency of dependencies)if(byKey.has(dependency)){links.get(owner)!.add(dependency);links.get(dependency)!.add(owner)}
-      }
-      const visited=new Set<string>()
-      for(const owner of byKey.keys()){
-        if(visited.has(owner))continue
-        const component:string[]=[]
-        const queue=[owner]
-        while(queue.length){const next=queue.pop()!;if(visited.has(next))continue;visited.add(next);component.push(next);queue.push(...links.get(next)!)}
-        const depth=(content:ManagedContent,ancestors:Set<string>=new Set()):number=>{
-          if(content.ref!=='group'||!content.meta.parentGroupId)return 0
-          const id=key(content)
-          if(ancestors.has(id))throw new ContentError('VALIDATION_FAILED',{field:'parentGroupId'})
-          ancestors.add(id)
-          const parent=byKey.get(`group:${content.meta.parentGroupId}`)
-          return parent?1+depth(parent.content,ancestors):0
-        }
-        const changes=component.map(id=>byKey.get(id)!)
-        try{
-          changes.sort((a,b)=>['collection','group','item','page'].indexOf(a.content.ref)-['collection','group','item','page'].indexOf(b.content.ref)||depth(a.content)-depth(b.content))
-          await saveContentBatch(context,changes)
-          for(const change of changes)await appendJobEvent(context.database,jobId,'node_completed',{nodeId:nodeId(change.content)})
-        }catch(error){failed=true;for(const change of changes)await appendJobEvent(context.database,jobId,'node_failed',{nodeId:nodeId(change.content),...failure(error)})}
-      }
-    }else if(prepared.length){
       await saveContentBatch(context,prepared)
       for(const target of prepared)await appendJobEvent(context.database,jobId,'node_completed',{nodeId:nodeId(target.content)})
     }

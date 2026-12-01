@@ -9,7 +9,7 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 | 操作 | Job 类型 | 输入 | 结果 |
 |------|----------|------|------|
 | 整站结构提议 | `propose_site_structure` | 需求描述、网站知识库资料（可选）、语言 | 结构树：必备页面、其他页面、各内容类型的分组和条目，每个节点带标题和内容要点 |
-| 按结构批量生成 | `generate_nodes` | 已确认的结构树节点（后台勾选的节点） | 覆盖所选节点的区块树与搜索引擎信息 |
+| 按结构批量生成 | `generate_nodes` | 已确认且草稿中已存在的结构树节点（后台勾选；通常先保存结构） | 逐节点覆盖区块树与搜索引擎信息；每节点成功后立即写入 |
 | 生成单个页面或条目 | `generate_node` | 对象类型、标题、需求描述、网站知识库资料（可选） | 新建或覆盖对象并写入区块树 |
 | 按指令修改 | `revise_node` | 对象、修改指令 | 修改后的区块树；指令没有涉及的区块保持原样 |
 | 重写单个区块 | `rewrite_block` | 对象、区块 ID、修改指令 | 只替换这个区块的 `props` |
@@ -69,21 +69,22 @@ sequenceDiagram
   loop 每个节点
     API->>AI: 区块大纲与区块内容
     API->>API: promoteKnowledgeAssets（assetId → mediaId）
-    API-->>Admin: SSE 推送节点进度与区块
+    API->>API: 立即写入该节点草稿
+    API-->>Admin: SSE node_completed（该节点已落盘）
   end
   U->>Admin: 点开节点，在编辑器里继续修改
 ```
 
-批量生成时每个节点有自己的状态：等待、生成中、完成、跳过、失败。失败的节点显示错误原文，可以单独重新生成。
+批量生成时每个节点有自己的状态：等待、生成中、完成、跳过、失败。失败的节点显示错误原文，可以单独重新生成。`generate_nodes` 的目标须已在草稿磁盘上存在（通常先「保存结构」）；本 Job 内不为缺失节点新建空壳。
 
 ## 4. Job 与进度推送
 
 - Job 在 API 进程内的后台任务中执行，记录在 `jobs` 表，进度事件记录在 `job_events` 表。
 - 前端通过 `GET /api/jobs/:jobId/events`（Hono `streamSSE`）接收进度。连接断开后重新连接，从最后收到的事件继续。
 - `job_started` 的 payload 含 `nodeTotal`（本 Job 待处理节点数）。事件类型含 `node_skipped`（payload：`nodeId`、`reason`）。
-- `generate_nodes`：若存在失败节点，父 Job 仍为 `failed`；成功节点的内容保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
+- `generate_nodes`：每个节点在生成与校验成功后立即写入草稿并发出 `node_completed`，不等待整批结束；进程中断时已发出 `node_completed` 的节点保留在磁盘。生成、提升素材或写入失败记为 `node_failed` 并继续后续节点。若存在失败节点，父 Job 仍为 `failed`；成功节点保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
 - `score_nodes`：按节点树 flatten 后逐个 `runPageScore(trigger=manual_rescore)`；SSE 含 `node_started` / `node_completed` / `node_failed`。内容 `NOT_FOUND` 或评分失败记为节点失败；有失败则父 Job `failed`，已完成节点的报告保留。
-- 生成、修改、翻译任务在执行期间持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。
+- 生成、修改、翻译任务写入时持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。`generate_nodes` 按节点短锁写入（每次 persist 取锁），模型调用期间不持锁。
 - Job 与 SSE 的状态和事件类型见 [design/state-models.md](design/state-models.md)，请求响应见 [design/api-conventions.md](design/api-conventions.md)。
 
 ## 5. 写作规则
@@ -106,4 +107,4 @@ sequenceDiagram
 
 ## 7. 失败处理
 
-模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者二次校验仍不通过时，直接报错。单节点 Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。`generate_nodes` 下单个节点失败时，已成功写入的其他节点保留，父 Job 为 `failed`。
+模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者二次校验仍不通过时，直接报错。单节点 Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。`generate_nodes` 下单个节点的生成、提升素材或写入失败时，已发出 `node_completed` 的其他节点保留，父 Job 为 `failed`。目标在磁盘上不存在时，Job 失败（`NOT_FOUND`），不在本 Job 内新建。
