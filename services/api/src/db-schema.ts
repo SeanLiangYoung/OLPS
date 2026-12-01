@@ -1,7 +1,7 @@
 import type pg from 'pg'
 import { pool } from './db.js'
 
-const COLLABORATION_SCHEMA_STATEMENTS: string[] = [
+export const collaborationSchemaStatements: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     account TEXT NOT NULL UNIQUE,
@@ -199,6 +199,26 @@ const COLLABORATION_SCHEMA_STATEMENTS: string[] = [
     checklist JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS page_score_reports (
+    report_id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES site_drafts(draft_id) ON DELETE CASCADE,
+    ref TEXT NOT NULL,
+    content_id TEXT NOT NULL,
+    locale TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    status TEXT NOT NULL,
+    score DOUBLE PRECISION,
+    urgency TEXT,
+    grade TEXT,
+    summary JSONB,
+    breakdown JSONB,
+    rule_version TEXT,
+    trigger TEXT NOT NULL,
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL,
+    completed_at TIMESTAMPTZ
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest ON page_score_reports(draft_id, ref, content_id, locale, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS analytics_events (
     event_id BIGSERIAL PRIMARY KEY,
     draft_id TEXT REFERENCES site_drafts(draft_id) ON DELETE SET NULL,
@@ -240,7 +260,7 @@ const COLLABORATION_SCHEMA_STATEMENTS: string[] = [
 ]
 
 export async function migrateWithClient(client: pg.PoolClient): Promise<void> {
-  for (const sql of COLLABORATION_SCHEMA_STATEMENTS) {
+  for (const sql of collaborationSchemaStatements) {
     await client.query(sql)
   }
 }

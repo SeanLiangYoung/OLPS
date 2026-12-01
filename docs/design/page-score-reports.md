@@ -1,0 +1,223 @@
+# 托管页评分报告
+
+保存本系统托管内容节点的评分报告。只评草稿内已托管内容，不评站外 URL。
+
+## 1. 用途
+
+- 针对草稿中的内容节点（`ref` + `content_id` + `locale`）产出一份可查询的评分报告。
+- 报告与草稿绑定；删除草稿时级联删除其报告。
+- 同一内容节点可有多条历史报告；列表与详情按 `created_at DESC` 取最新。
+
+## 2. 触发方式
+
+| `trigger` | 说明 |
+|-----------|------|
+| `content_save` | 内容保存成功后自动入队评分 |
+| `manual_rescore` | 用户在后台手动重新评分 |
+
+两种触发都写入同一张表 `page_score_reports`，字段形状一致。
+
+## 3. `status`
+
+| 值 | 说明 |
+|----|------|
+| `queued` | 已入队，尚未开始 |
+| `running` | 评分进行中 |
+| `completed` | 评分完成，`score` / `urgency` / `grade` / `summary` / `breakdown` 可用 |
+| `failed` | 评分失败，`error` 记录原因 |
+
+## 4. 色档规则
+
+### 4.1 `urgency`（问题紧急度）
+
+由总分 `score`（0–100）映射：
+
+| 条件 | `urgency` | 界面色 |
+|------|-----------|--------|
+| `< 50` | `critical` | 红 |
+| `< 65` | `high` | 红 |
+| `< 80` | `medium` | 黄 |
+| `≥ 80` | `low` | 绿 |
+
+### 4.2 score badge（分数徽章）
+
+| 条件 | 徽章色 |
+|------|--------|
+| `≥ 80` | 绿 |
+| `≥ 65` | 蓝 |
+| `≥ 50` | 黄 |
+| `< 50` | 红 |
+
+`urgency` 与 score badge 可同时展示：前者表达问题紧急度，后者表达分数区间。
+
+## 5. 表 `page_score_reports`
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `report_id` | `TEXT` PK | 报告 ID |
+| `draft_id` | `TEXT NOT NULL` | 所属草稿，引用 `site_drafts(draft_id)`，`ON DELETE CASCADE` |
+| `ref` | `TEXT NOT NULL` | 内容引用类型，例如 `page` |
+| `content_id` | `TEXT NOT NULL` | 内容节点 ID |
+| `locale` | `TEXT NOT NULL` | 语言 |
+| `revision` | `TEXT NOT NULL` | 评分时对应的内容 revision |
+| `status` | `TEXT NOT NULL` | `queued` \| `running` \| `completed` \| `failed` |
+| `score` | `DOUBLE PRECISION NULL` | 总分；未完成时为空 |
+| `urgency` | `TEXT NULL` | `critical` \| `high` \| `medium` \| `low` |
+| `grade` | `TEXT NULL` | 等级文案，由规则包给出 |
+| `summary` | `JSONB NULL` | 摘要结构 |
+| `breakdown` | `JSONB NULL` | 分项明细 |
+| `rule_version` | `TEXT NULL` | 规则包版本 |
+| `trigger` | `TEXT NOT NULL` | `content_save` \| `manual_rescore` |
+| `error` | `TEXT NULL` | 失败原因 |
+| `created_at` | `TIMESTAMPTZ NOT NULL` | 创建时间 |
+| `completed_at` | `TIMESTAMPTZ NULL` | 完成时间（`completed` / `failed`） |
+
+索引：
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
+  ON page_score_reports(draft_id, ref, content_id, locale, created_at DESC)
+```
+
+## 6. API 草案
+
+权限与普通内容编辑相同：草稿所有者。
+
+### 6.1 草稿内容评分列表
+
+`GET /api/drafts/:draftId/content-scores?locale=`
+
+- `locale` 必填。
+- 返回该草稿在指定语言下，各内容节点的**最新一条**报告摘要。
+- 列表项含：`reportId`、`ref`、`contentId`、`locale`、`revision`、`status`、`score`、`urgency`、`grade`、`trigger`、`createdAt`、`completedAt`。
+- 列表不返回完整 `summary` / `breakdown`。
+
+响应示例：
+
+```json
+{
+  "items": [
+    {
+      "reportId": "psr_01HXYZ",
+      "ref": "page",
+      "contentId": "home",
+      "locale": "zh-CN",
+      "revision": "rev_9f2a",
+      "status": "completed",
+      "score": 72.5,
+      "urgency": "medium",
+      "grade": "B",
+      "trigger": "content_save",
+      "createdAt": "2026-03-01T08:00:00.000Z",
+      "completedAt": "2026-03-01T08:00:12.000Z"
+    }
+  ]
+}
+```
+
+### 6.2 单节点评分报告详情
+
+`GET /api/drafts/:draftId/content/:ref/:id/score-report?locale=`
+
+- `locale` 必填。
+- 返回该节点最新一条完整报告，含 `summary`、`breakdown`、`ruleVersion`、`error`。
+- 尚无报告时返回 404。
+
+响应示例：
+
+```json
+{
+  "reportId": "psr_01HXYZ",
+  "draftId": "draft_abc",
+  "ref": "page",
+  "contentId": "home",
+  "locale": "zh-CN",
+  "revision": "rev_9f2a",
+  "status": "completed",
+  "score": 72.5,
+  "urgency": "medium",
+  "grade": "B",
+  "summary": {
+    "headline": "结构可用，转化引导不足",
+    "topIssues": ["cta_missing", "heading_hierarchy"]
+  },
+  "breakdown": {
+    "structure": 80,
+    "conversion": 58,
+    "seo": 74
+  },
+  "ruleVersion": "page-score@1.0.0",
+  "trigger": "manual_rescore",
+  "error": null,
+  "createdAt": "2026-03-01T08:00:00.000Z",
+  "completedAt": "2026-03-01T08:00:12.000Z"
+}
+```
+
+### 6.3 入队评分 Job
+
+`POST /api/jobs/score_nodes`
+
+请求体示例：
+
+```json
+{
+  "draftId": "draft_abc",
+  "nodes": [
+    { "ref": "page", "id": "home", "locale": "zh-CN" }
+  ],
+  "trigger": "manual_rescore"
+}
+```
+
+- 为每个节点插入一条 `status=queued` 的 `page_score_reports` 记录，并创建对应 `jobs`（`type=score_nodes`）。
+- 返回 `jobId` 与新建的 `reportId` 列表。
+- `content_save` 路径由保存流程内部调用同一入队逻辑，不要求客户端直接打此接口。
+
+响应示例：
+
+```json
+{
+  "jobId": "job_score_01",
+  "reports": [
+    {
+      "reportId": "psr_01HXYZ",
+      "ref": "page",
+      "contentId": "home",
+      "locale": "zh-CN",
+      "status": "queued"
+    }
+  ]
+}
+```
+
+## 7. 示例 JSON（表行形状）
+
+```json
+{
+  "report_id": "psr_01HXYZ",
+  "draft_id": "draft_abc",
+  "ref": "page",
+  "content_id": "home",
+  "locale": "zh-CN",
+  "revision": "rev_9f2a",
+  "status": "completed",
+  "score": 72.5,
+  "urgency": "medium",
+  "grade": "B",
+  "summary": {
+    "headline": "结构可用，转化引导不足",
+    "topIssues": ["cta_missing", "heading_hierarchy"]
+  },
+  "breakdown": {
+    "structure": 80,
+    "conversion": 58,
+    "seo": 74
+  },
+  "rule_version": "page-score@1.0.0",
+  "trigger": "content_save",
+  "error": null,
+  "created_at": "2026-03-01T08:00:00.000Z",
+  "completed_at": "2026-03-01T08:00:12.000Z"
+}
+```

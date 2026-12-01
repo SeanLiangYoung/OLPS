@@ -33,6 +33,7 @@
 | [design/code-disposition.md](design/code-disposition.md) | 现有文件直接复用、修改后复用、新开发与移除 |
 | [design/knowledge-service.md](design/knowledge-service.md) | OLPS × llm_wiki 知识库服务、资料包导入、素材角色与建站提升 |
 | [design/page-versions.md](design/page-versions.md) | 页面变更副本、历史列表与回退到当前编辑版本（设计已定，代码尚未实施） |
+| [design/page-score-reports.md](design/page-score-reports.md) | 托管页评分报告表、双触发、色档规则与 API 草案形状 |
 
 ## 专题
 
