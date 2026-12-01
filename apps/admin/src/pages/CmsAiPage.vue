@@ -11,7 +11,9 @@ import {
   type GenerationNode,
   type GenerationType,
 } from '../cms-generation'
-import CmsGenerationTree from '../components/CmsGenerationTree.vue'
+import CmsGenerationTree, {
+  type GenerationTreeScoreSummary,
+} from '../components/CmsGenerationTree.vue'
 import CmsBasicInfoCompare, {
   type BasicInfoSnapshot,
 } from '../components/CmsBasicInfoCompare.vue'
@@ -53,6 +55,10 @@ type KnowledgeDocument = KnowledgeDocumentWithAssets & {
   assetRefs: string[]
 }
 type BasicInfoRevisions = { settings: string; plugins: string }
+type ContentScoreItem = GenerationTreeScoreSummary & {
+  contentId: string
+  reportId?: string
+}
 
 const operation = ref<GenerationType>('extract_basic_info')
 const instruction = ref('')
@@ -63,6 +69,7 @@ const contents = ref<Content[]>([])
 const documents = ref<KnowledgeDocument[]>([])
 const knowledgeIds = ref<string[]>([])
 const nodes = ref<GenerationNode[]>([])
+const contentScores = ref<Record<string, GenerationTreeScoreSummary>>({})
 const selectedAssetSummary = computed(() =>
   summarizeSelectedKnowledgeAssets(knowledgeIds.value, documents.value),
 )
@@ -83,6 +90,8 @@ const savingStructure = ref(false)
 const jobDismissed = ref(false)
 let controller: AbortController | undefined
 let generation = 0
+let scorePollTimer: ReturnType<typeof setTimeout> | undefined
+const SCORE_POLL_MS = 2500
 
 function structureStorageKey(draftId: string): string {
   return `olps_structure_${draftId}`
@@ -103,11 +112,21 @@ function restoreStructure(draftId: string): GenerationNode[] | null {
 const extractingBasic = computed(() => operation.value === 'extract_basic_info')
 const proposingStructure = computed(() => operation.value === 'propose_site_structure')
 const generatingNodes = computed(() => operation.value === 'generate_nodes')
+const scoringNodes = computed(() => operation.value === 'score_nodes')
+const hideGenerationForm = computed(() => generatingNodes.value || scoringNodes.value)
 const showKnowledgePicker = computed(
-  () => !extractingBasic.value && !proposingStructure.value && !generatingNodes.value,
+  () =>
+    !extractingBasic.value &&
+    !proposingStructure.value &&
+    !generatingNodes.value &&
+    !scoringNodes.value,
 )
 const showInstruction = computed(
-  () => !extractingBasic.value && !proposingStructure.value && !generatingNodes.value,
+  () =>
+    !extractingBasic.value &&
+    !proposingStructure.value &&
+    !generatingNodes.value &&
+    !scoringNodes.value,
 )
 const showJobProgress = computed(() => !!job.value && !jobDismissed.value)
 const jobClosable = computed(
@@ -136,7 +155,9 @@ const startDisabled = computed(
   () =>
     !selectedDraftIdState.value ||
     (active.value && !sending.value) ||
-    (operation.value === 'generate_nodes' && !nodes.value.length),
+    (operation.value === 'generate_nodes' && !nodes.value.length) ||
+    (operation.value === 'score_nodes' &&
+      (!nodes.value.length || selectedNodeIds.value.length === 0)),
 )
 
 function id(content: Content): string {
@@ -179,9 +200,51 @@ function clearBasicResult(): void {
   basicRevisions.value = null
 }
 
+function stopScorePolling(): void {
+  if (scorePollTimer !== undefined) {
+    clearTimeout(scorePollTimer)
+    scorePollTimer = undefined
+  }
+}
+
+function scheduleScorePolling(draftId: string, locale: string, current: number): void {
+  stopScorePolling()
+  const hasPending = Object.values(contentScores.value).some(
+    (item) => item.status === 'queued' || item.status === 'running',
+  )
+  if (!hasPending) return
+  scorePollTimer = setTimeout(() => {
+    void loadContentScores(draftId, locale, current)
+  }, SCORE_POLL_MS)
+}
+
+async function loadContentScores(
+  draftId: string,
+  locale: string,
+  current: number = generation,
+): Promise<void> {
+  if (current !== generation) return
+  const result = await api<{ items: ContentScoreItem[] }>(
+    'GET',
+    `/api/drafts/${encodeURIComponent(draftId)}/content-scores?locale=${encodeURIComponent(locale)}`,
+  )
+  if (current !== generation) return
+  const next: Record<string, GenerationTreeScoreSummary> = {}
+  for (const item of result.items) {
+    next[item.contentId] = {
+      urgency: item.urgency,
+      status: item.status,
+      score: item.score,
+    }
+  }
+  contentScores.value = next
+  scheduleScorePolling(draftId, locale, current)
+}
+
 async function load() {
   const current = ++generation
   controller?.abort()
+  stopScorePolling()
   error.value = ''
   message.value = ''
   job.value = null
@@ -190,6 +253,7 @@ async function load() {
   if (!selectedSiteIdState.value || !selectedDraftIdState.value) {
     contents.value = []
     documents.value = []
+    contentScores.value = {}
     clearBasicResult()
     return
   }
@@ -250,6 +314,7 @@ async function load() {
       const saved = restoreStructure(selectedDraftIdState.value)
       if (saved?.length) nodes.value = saved
     }
+    await loadContentScores(selectedDraftIdState.value, contentLocale.value, current)
   } catch (cause) {
     if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause)
   }
@@ -261,6 +326,7 @@ watch(
     nodes.value = []
     selectedNodeIds.value = []
     knowledgeIds.value = []
+    contentScores.value = {}
     clearBasicResult()
     void load()
   },
@@ -282,6 +348,7 @@ watch(operation, () => {
 onUnmounted(() => {
   generation++
   controller?.abort()
+  stopScorePolling()
 })
 
 function persistJobProgress(jobId: string, after: number, counts: JobProgressCounts): void {
@@ -298,7 +365,7 @@ async function monitor(jobId: string, current: number) {
   const saved = parseJobProgressStored(localStorage.getItem(`olps_generation_progress_${jobId}`))
   if (
     saved.nodeTotal <= 0 &&
-    job.value?.type === 'generate_nodes' &&
+    (job.value?.type === 'generate_nodes' || job.value?.type === 'score_nodes') &&
     nodes.value.length
   ) {
     saved.nodeTotal = countGenerationNodes(nodes.value)
@@ -355,6 +422,13 @@ async function monitor(jobId: string, current: number) {
           if (event.type === 'job_failed') {
             error.value = businessError(event.payload)
           }
+          if (
+            job.value?.type === 'score_nodes' &&
+            selectedDraftIdState.value &&
+            (event.type === 'node_completed' || event.type === 'node_failed' || event.type === 'node_started')
+          ) {
+            void loadContentScores(selectedDraftIdState.value, contentLocale.value, current)
+          }
           persistJobProgress(jobId, after, jobProgressState.value)
         }
       } finally {
@@ -404,6 +478,8 @@ async function monitor(jobId: string, current: number) {
         job.value = finished
         jobDismissed.value = false
         jobProgressState.value = progress
+      } else if (job.value.type === 'score_nodes' && selectedDraftIdState.value) {
+        await loadContentScores(selectedDraftIdState.value, contentLocale.value, current)
       }
       return
     }
@@ -484,24 +560,35 @@ async function start() {
     return
   }
   if (active.value || !selectedDraftIdState.value) return
+  if (scoringNodes.value && selectedNodeIds.value.length === 0) return
+  const selectedNodes =
+    operation.value === 'generate_nodes' || operation.value === 'score_nodes'
+      ? filterSelectedGenerationNodes(nodes.value, new Set(selectedNodeIds.value))
+      : []
+  if (scoringNodes.value && selectedNodes.length === 0) return
   sending.value = true
   error.value = ''
   message.value = ''
-  const selectedNodes =
-    operation.value === 'generate_nodes'
-      ? filterSelectedGenerationNodes(nodes.value, new Set(selectedNodeIds.value))
-      : []
+
   const requestNodeTotal =
-    operation.value === 'generate_nodes' ? countGenerationNodes(selectedNodes) : 0
+    operation.value === 'generate_nodes' || operation.value === 'score_nodes'
+      ? countGenerationNodes(selectedNodes)
+      : 0
   jobProgressState.value = emptyJobProgress(requestNodeTotal)
   try {
     const request: Record<string, unknown> = {
       draftId: selectedDraftIdState.value,
       locale: contentLocale.value,
-      instruction: proposingStructure.value || generatingNodes.value ? '' : instruction.value,
-      knowledgeDocumentIds: proposingStructure.value || generatingNodes.value
-        ? documents.value.map((document) => document.documentId)
-        : knowledgeIds.value,
+      instruction:
+        proposingStructure.value || generatingNodes.value || scoringNodes.value
+          ? ''
+          : instruction.value,
+      knowledgeDocumentIds:
+        proposingStructure.value || generatingNodes.value
+          ? documents.value.map((document) => document.documentId)
+          : scoringNodes.value
+            ? []
+            : knowledgeIds.value,
     }
     jobDismissed.value = false
     if (targetRequired.value && target.value) {
@@ -513,7 +600,7 @@ async function start() {
       request.scope = scope.value
     }
     if (operation.value === 'generate_node') request.node = newNode()
-    if (operation.value === 'generate_nodes') {
+    if (operation.value === 'generate_nodes' || operation.value === 'score_nodes') {
       request.nodes = selectedNodes
     }
     const result = await api<{ job: Job }>(
@@ -724,11 +811,11 @@ const saveStructureDisabled = computed(
 
   <template v-else>
     <el-card
-      v-if="!generatingNodes || showJobProgress"
+      v-if="!hideGenerationForm || showJobProgress"
       class="panel-card form-card"
       shadow="never"
     >
-      <el-form v-if="!generatingNodes" label-position="top" @submit.prevent="start">
+      <el-form v-if="!hideGenerationForm" label-position="top" @submit.prevent="start">
         <fieldset :disabled="active" class="ai-fieldset">
           <el-form-item v-if="targetRequired" label="选择已有内容" required>
             <el-select v-model="selectedTarget" style="width: 100%">
@@ -843,6 +930,7 @@ const saveStructureDisabled = computed(
         <CmsGenerationTree
           :nodes="nodes"
           :disabled="active"
+          :scores="contentScores"
           :collections="[
             ...collections,
             ...nodes

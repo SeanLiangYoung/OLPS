@@ -18,7 +18,7 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 | 整站翻译 | `translate_site` | 目标语言、范围（全部或只处理需要更新的） | 批量翻译结果 |
 | 固定文字翻译 | `translate_strings` | 目标语言 | `source/i18n/<locale>.json` |
 | 搜索引擎信息 | `generate_seo` | 对象 | 搜索结果标题和摘要 |
-| 手动重评所选节点 | `score_nodes` | 与 `generate_nodes` 相同的节点树（`nodes` + `draftId` + `locale`） | 对每个已有内容节点强制写入 `manual_rescore` 评分报告；缺失内容为 `node_failed`，有失败则父 Job `failed` |
+| 重新评分所选内容 | `score_nodes` | 与 `generate_nodes` 相同的节点树（`nodes` + `draftId` + `locale`） | 对每个已有内容节点强制写入 `manual_rescore` 评分报告；缺失内容为 `node_failed`，有失败则父 Job `failed` |
 
 ## 2. 区块输出
 
