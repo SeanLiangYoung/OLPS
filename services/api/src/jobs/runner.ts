@@ -19,15 +19,41 @@ import {
 } from './propose-site-structure.js'
 import { shellContentFromNode } from './shell-content.js'
 import { normalizeSpecialPageSlug } from './normalize-special-page-slug.js'
-import { fieldShapeExamples,shapeExamplesForFields } from './field-shape-examples.js'
+import { shapeExamplesForFields } from './field-shape-examples.js'
 import { finalizeGeneratedBlockProps,shouldRetryBlockValidation } from './generate-block.js'
 import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
+import {
+  BLOCK_GENERATION_SHAPE_REMINDER,
+  buildBlockPromptContext,
+  buildGenerationLinkTargets,
+  buildOutlinePromptContext,
+  pageRoleFromContent,
+  type BlockPromptField,
+} from './generation-prompt-context.js'
 import { selectKnowledgeForNode } from './select-knowledge-for-node.js'
+import {
+  associateAssetsToDocuments,
+  selectAssetsForDocuments,
+  type KnowledgeAssetSnapshot,
+} from './associate-knowledge-assets.js'
+import {
+  assertGenerationMediaRefs,
+  contentCloneForMediaSchemaValidation,
+  filterOutlineBlocksForAvailableMedia,
+  mediaGuidanceForPrompt,
+} from './generation-media-policy.js'
 import { runPageScore } from '../page-scoring/run-page-score.js'
 
 type Snapshot={content:ManagedContent;revision:string}
-type KnowledgeAssetSnapshot={assetId:string;role:string|null;sourcePath:string;mimeType:string;caption:string|null;width:number|null;height:number|null}
-type JobSnapshot={input:CmsJobRequest;targets:Snapshot[];knowledge:Array<{documentId:string;title:string;content:string}>;knowledgeAssets:KnowledgeAssetSnapshot[];strings?:{source:Record<string,unknown>;targetRevision:string|null;sourceRevision:string}}
+type JobSnapshot={
+  input:CmsJobRequest
+  targets:Snapshot[]
+  knowledge:Array<{documentId:string;title:string;content:string}>
+  knowledgeAssets:KnowledgeAssetSnapshot[]
+  /** 文档 → 关联 assetId，供按节点裁剪素材 */
+  assetOwnership:Record<string,string[]>
+  strings?:{source:Record<string,unknown>;targetRevision:string|null;sourceRevision:string}
+}
 
 function readerFor(context:ContentContext){return {readText:async(file:string)=>(await context.workspace.readFile(file)).toString(),list:async(directory:string)=>{
   const files=await context.workspace.listFiles(directory)
@@ -91,37 +117,50 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
     const selected=[...new Set(input.knowledgeDocumentIds??[])]
     const knowledge:Array<{documentId:string;title:string;content:string}>=[]
     const knowledgeAssets:KnowledgeAssetSnapshot[]=[]
+    let assetOwnership:Record<string,string[]>={}
     if(selected.length){
       const documents=await client.query('SELECT d.* FROM knowledge_documents d JOIN knowledge_bases k USING(kb_id) WHERE k.site_id=$1 AND d.doc_id=ANY($2::text[])',[row.rows[0].site_id,selected])
       if(documents.rowCount!==selected.length)throw new ContentError('FORBIDDEN',{field:'knowledgeDocumentIds'})
       knowledge.push(...documents.rows.map(document=>({documentId:document.doc_id,title:document.title,content:document.content})))
-      const assetIds=[...new Set(documents.rows.flatMap(document=>{
-        const refs=document.asset_refs
-        if(!Array.isArray(refs))return []
-        return refs.map(ref=>String(ref))
-      }))]
-      if(assetIds.length){
-        const assets=await client.query(
-          'SELECT a.asset_id,a.role,a.source_path,a.mime_type,a.caption,a.width,a.height FROM knowledge_assets a JOIN knowledge_bases k USING(kb_id) WHERE k.site_id=$1 AND a.asset_id=ANY($2::text[])',
-          [row.rows[0].site_id,assetIds],
+      const siteAssets=await client.query(
+        'SELECT a.asset_id,a.role,a.source_path,a.mime_type,a.caption,a.width,a.height FROM knowledge_assets a JOIN knowledge_bases k USING(kb_id) WHERE k.site_id=$1',
+        [row.rows[0].site_id],
+      )
+      const assetSnapshots:KnowledgeAssetSnapshot[]=siteAssets.rows.map(asset=>({
+        assetId:asset.asset_id,
+        role:asset.role??null,
+        sourcePath:asset.source_path,
+        mimeType:asset.mime_type,
+        caption:asset.caption??null,
+        width:asset.width??null,
+        height:asset.height??null,
+      }))
+      const ownership=associateAssetsToDocuments(
+        documents.rows.map(document=>({
+          documentId:document.doc_id,
+          sourcePath:typeof document.source_path==='string'?document.source_path:null,
+          assetRefs:Array.isArray(document.asset_refs)?document.asset_refs.map((ref:unknown)=>String(ref)):[],
+        })),
+        assetSnapshots.map(asset=>({assetId:asset.assetId,sourcePath:asset.sourcePath})),
+      )
+      assetOwnership=Object.fromEntries(ownership.entries())
+      // 把路径关联写回投影，便于资料列表统计与后续 Job 复用
+      for(const document of documents.rows){
+        const nextRefs=ownership.get(document.doc_id)??[]
+        const previous=Array.isArray(document.asset_refs)?document.asset_refs.map((ref:unknown)=>String(ref)):[]
+        if(nextRefs.length===previous.length && nextRefs.every((id,index)=>id===previous[index]))continue
+        await client.query(
+          'UPDATE knowledge_documents SET asset_refs=$2::jsonb,updated_at=NOW() WHERE doc_id=$1',
+          [document.doc_id,JSON.stringify(nextRefs)],
         )
-        if(assets.rowCount!==assetIds.length)throw new ContentError('FORBIDDEN',{field:'knowledgeAssets'})
-        knowledgeAssets.push(...assets.rows.map(asset=>({
-          assetId:asset.asset_id,
-          role:asset.role??null,
-          sourcePath:asset.source_path,
-          mimeType:asset.mime_type,
-          caption:asset.caption??null,
-          width:asset.width??null,
-          height:asset.height??null,
-        })))
       }
+      knowledgeAssets.push(...selectAssetsForDocuments(selected,ownership,assetSnapshots))
     }
     await client.query("DELETE FROM cms_job_requests r USING jobs j WHERE r.job_id=j.job_id AND r.user_id=$1 AND r.job_type=$2 AND r.idempotency_key=$3 AND j.created_at<=NOW()-INTERVAL '24 hours'",[context.userId,type,idempotencyKey])
     const concurrent=await client.query('SELECT j.*,r.request_hash FROM cms_job_requests r JOIN jobs j USING(job_id) WHERE r.user_id=$1 AND r.job_type=$2 AND r.idempotency_key=$3',[context.userId,type,idempotencyKey])
     if(concurrent.rowCount){if(concurrent.rows[0].request_hash!==hash)throw new ContentError('REVISION_CONFLICT');return {jobId:concurrent.rows[0].job_id,type,status:concurrent.rows[0].status}}
     const jobId=randomUUID()
-    const snapshot:JobSnapshot={input,targets,knowledge,knowledgeAssets,...(strings?{strings}:{})}
+    const snapshot:JobSnapshot={input,targets,knowledge,knowledgeAssets,assetOwnership,...(strings?{strings}:{})}
     await client.query("INSERT INTO jobs(job_id,user_id,draft_id,site_id,type,status,request,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,NOW(),NOW())",[jobId,context.userId,context.draftId,row.rows[0].site_id,type,snapshot])
     await client.query('INSERT INTO cms_job_requests VALUES($1,$2,$3,$4,$5)',[jobId,context.userId,type,idempotencyKey,hash])
     await client.query("INSERT INTO job_events(job_id,event_id,type,payload) VALUES($1,1,'job_queued','{}')",[jobId])
@@ -134,7 +173,7 @@ function newContent(node:NonNullable<CmsJobRequest['node']>,locale:string):Manag
   return shellContentFromNode(node,locale)
 }
 
-export const cmsJobSystemPrompt='你为企业网站生成内容。只返回指定结构的 JSON 对象。事实以用户提供的知识库为准，禁止编造资料之外的事实。媒体字段只能引用清单中的资产，可使用 { assetId } 或已有 { mediaId }；按角色选用素材，禁止把 qr_code 等专用角色当作产品主图。保持对象标识、区块标识、区块类型和未要求修改的内容。使用指定语言，每页只有一个主标题，标题层级连续，搜索标题最多60个字符、摘要最多160个字符。模板已用对象 title 渲染 H1 的 page/item/group/collection：禁止再输出 level 1 的 core/heading；contact-info.heading 可空或与 title 不同。pageRole 为 home 或使用 no-chrome 一类无模板 H1 的页面：允许可见主标题（含 theme/hero）。richtext/link/media 必须符合 fieldShapes 示例形状。'
+export const cmsJobSystemPrompt='你为企业网站生成内容。只返回指定结构的 JSON 对象。事实以用户提供的知识库为准，禁止编造资料之外的事实。媒体只能引用 knowledgeAssets 清单中的 assetId 或草稿已有 mediaId；knowledgeAssets 为空时禁止编造任何媒体 id，并避免含必填媒体的区块。按角色选用素材，禁止把 qr_code 等专用角色当作产品主图。fieldShapes 中带 <> 的字符串只是形状示例，禁止原样提交。保持对象标识、区块标识、区块类型和未要求修改的内容。使用指定语言，每页只有一个主标题，标题层级连续，搜索标题最多60个字符、摘要最多160个字符。模板已用对象 title 渲染 H1 的 page/item/group/collection：禁止再输出 level 1 的 core/heading；contact-info.heading 可空或与 title 不同。pageRole 为 home 或使用 no-chrome 一类无模板 H1 的页面：允许可见主标题（含 theme/hero）。richtext/link/media 必须符合 fieldShapes 示例形状。'
 const system=cmsJobSystemPrompt
 
 type PendingTarget={content:ManagedContent;revision:string|null;node?:NonNullable<CmsJobRequest['node']>}
@@ -157,6 +196,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
     const catalogue=registry.list().map(block=>({type:block.type,name:block.name,description:block.description,fields:block.fields,accepts:block.accepts}))
     const outlineCatalogue=registry.list().map(block=>({type:block.type,name:block.name,description:block.description,accepts:block.accepts,fieldTypes:block.fields.map(field=>field.type)}))
     const linkIndex=buildGeneratedLinkIndex(model,input.locale)
+    const linkTargets=buildGenerationLinkTargets(model,input.locale)
     const prompt={request:input,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,company:model.settings.company,plugins:model.plugins,connectors:model.publishConfig.connectors,blocks:catalogue}
     if(job.type==='propose_site_structure'){
       await appendJobEvent(context.database,jobId,'job_started',{})
@@ -281,8 +321,27 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           const find=(blocks:BlockNode[]):BlockNode|undefined=>{for(const block of blocks){if(block.id===input.blockId)return block;const nested=find(block.children);if(nested)return nested}return undefined}
           const block=find(content.locale.blocks as BlockNode[])
           if(!block)throw new ContentError('NOT_FOUND',{blockId:input.blockId})
-          const output=await completeJson({system,user:JSON.stringify({...prompt,content,block,output:'{props: object}'})})
-          block.props=z.object({props:z.record(z.string(),z.unknown())}).strict().parse(output).props
+          const registered=registry.get(block.type)
+          if(!registered)throw new ContentError('VALIDATION_FAILED',{blockType:block.type})
+          const fields=registered.fields as BlockPromptField[]
+          const rewriteAssets=snapshot.knowledgeAssets
+          const rewritePrompt=buildBlockPromptContext({
+            locale:input.locale,
+            pageRole:pageRoleFromContent(content),
+            title:String(content.locale.title??''),
+            knowledge:snapshot.knowledge,
+            knowledgeAssets:rewriteAssets,
+            linkTargets,
+            block:{id:block.id,type:block.type,requirements:input.instruction??''},
+            fields,
+            fieldShapes:shapeExamplesForFields(fields),
+            mediaGuidance:mediaGuidanceForPrompt(rewriteAssets.length),
+            existingProps:block.props,
+          })
+          const output=await completeJson({system,user:JSON.stringify(rewritePrompt)})
+          const rewritten=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().parse(output)
+          block.props=finalizeGeneratedBlockProps(rewritten.props,fields,linkIndex)
+          assertGenerationMediaRefs(block.props,fields,new Set(rewriteAssets.map(asset=>asset.assetId)))
         }else if(job.type==='generate_seo'){
           const output=await completeJson({system,user:JSON.stringify({...prompt,content,output:'{seo:{title,description,ogImage:null|{mediaId}}}'})})
           content.locale.seo=z.object({seo:z.object({title:z.string().max(60),description:z.string().max(160),ogImage:z.object({mediaId:z.string()}).strict().nullable()}).strict()}).strict().parse(output).seo
@@ -296,59 +355,73 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           content.locale=localized
           normalizeSpecialPageSlug(content)
         }else{
+          const nodeTitle=target.node?.title??String(content.locale.title??'')
+          const nodeRequirements=target.node?.requirements??input.instruction??''
           const nodeKnowledge=selectKnowledgeForNode({
             documents:snapshot.knowledge,
-            title:target.node?.title??String(content.locale.title??''),
-            requirements:target.node?.requirements??input.instruction??'',
+            title:nodeTitle,
+            requirements:nodeRequirements,
           })
-          const nodePrompt={
-            request:input,
-            knowledge:nodeKnowledge,
-            knowledgeAssets:snapshot.knowledgeAssets,
-            company:model.settings.company,
-            plugins:model.plugins,
-            connectors:model.publishConfig.connectors,
-          }
+          const ownership=new Map<string,string[]>(Object.entries(snapshot.assetOwnership??{}))
+          const nodeAssets=selectAssetsForDocuments(
+            nodeKnowledge.map(document=>document.documentId),
+            ownership,
+            snapshot.knowledgeAssets,
+          )
+          const allowedAssetIds=new Set(nodeAssets.map(asset=>asset.assetId))
+          const mediaGuidance=mediaGuidanceForPrompt(nodeAssets.length)
+          const pageRole=pageRoleFromContent(content)
           const outlineSchema=z.object({blocks:z.array(z.object({id:z.string(),type:z.string(),requirements:z.string()}).strict())}).strict()
-          const outlinePrompt={
-            ...nodePrompt,
+          const outlinePrompt=buildOutlinePromptContext({
+            locale:input.locale,
+            pageRole,
+            title:nodeTitle,
+            requirements:nodeRequirements,
+            knowledge:nodeKnowledge,
+            knowledgeAssets:nodeAssets,
+            mediaGuidance,
             blocks:outlineCatalogue,
-            fieldShapes:fieldShapeExamples,
-            content,
-            node:target.node,
-            output:'{blocks:[{id,type,requirements}]} 只返回区块大纲。每个元素只能包含 id、type、requirements 三个字符串字段，禁止返回 props、text、content、heading 等正文或属性。',
-          }
+          })
           let outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify(outlinePrompt),model:appConfig.aiOutlineModel}))
           if(!outline.success){
             outline=outlineSchema.safeParse(await completeJson({system,user:JSON.stringify({...outlinePrompt,previousErrors:outline.error.issues,reminder:'上一次输出不是大纲格式，请只返回 {blocks:[{id,type,requirements}]}'}),model:appConfig.aiOutlineModel}))
             if(!outline.success)throw new ContentError('VALIDATION_FAILED',{field:'outline',issues:outline.error.issues})
           }
-          await appendJobEvent(context.database,jobId,'outline_completed',{nodeId:id,outline:outline.data.blocks})
+          const outlineBlocks=filterOutlineBlocksForAvailableMedia(
+            outline.data.blocks,
+            catalogue.map(block=>({type:block.type,fields:block.fields})),
+            nodeAssets.length,
+          )
+          await appendJobEvent(context.database,jobId,'outline_completed',{nodeId:id,outline:outlineBlocks})
           const blocks:BlockNode[]=[]
           const blockPropsSchema=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict()
-          for(const definition of outline.data.blocks){
+          for(const definition of outlineBlocks){
             const registered=registry.get(definition.type)
             if(!registered)throw new ContentError('VALIDATION_FAILED',{blockType:definition.type})
-            const fields=registered.fields
+            const fields=registered.fields as BlockPromptField[]
             const fieldShapes=shapeExamplesForFields(fields)
-            const blockPrompt={
-              ...nodePrompt,
-              content,
+            const blockPrompt=buildBlockPromptContext({
+              locale:input.locale,
+              pageRole,
+              title:nodeTitle,
+              knowledge:nodeKnowledge,
+              knowledgeAssets:nodeAssets,
+              linkTargets,
               block:{id:definition.id,type:definition.type,requirements:definition.requirements},
               fields,
               fieldShapes,
-              output:'{props:符合区块fields的对象,children:区块子树数组}',
-            }
+              mediaGuidance,
+            })
             let attempt=0
             let previousValidation:Record<string,unknown>|undefined
             let completedBlock:BlockNode|undefined
             while(true){
               const userPayload=previousValidation
-                ?{...blockPrompt,previousErrors:previousValidation,previousIssues:previousValidation,fieldShapes}
+                ?{...blockPrompt,previousErrors:previousValidation,previousIssues:previousValidation,fieldShapes,mediaGuidance}
                 :blockPrompt
               let blockResult=blockPropsSchema.safeParse(await completeJson({system,user:JSON.stringify(userPayload)}))
               if(!blockResult.success){
-                blockResult=blockPropsSchema.safeParse(await completeJson({system,user:JSON.stringify({...blockPrompt,previousErrors:blockResult.error.issues,fieldShapes})}))
+                blockResult=blockPropsSchema.safeParse(await completeJson({system,user:JSON.stringify({...blockPrompt,previousErrors:blockResult.error.issues,fieldShapes,mediaGuidance,reminder:BLOCK_GENERATION_SHAPE_REMINDER})}))
                 if(!blockResult.success)throw new ContentError('VALIDATION_FAILED',{field:'block',blockId:definition.id,issues:blockResult.error.issues})
               }
               const props=finalizeGeneratedBlockProps(blockResult.data.props,fields,linkIndex)
@@ -356,7 +429,13 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
               const candidate={...content,locale:{...content.locale,blocks:[block]}}
               normalizeSpecialPageSlug(candidate)
               try{
-                await validateGeneratedContent(candidate,reader,model.appearance.themeId,pluginIds)
+                assertGenerationMediaRefs(props,fields,allowedAssetIds)
+                await validateGeneratedContent(
+                  contentCloneForMediaSchemaValidation(candidate),
+                  reader,
+                  model.appearance.themeId,
+                  pluginIds,
+                )
                 completedBlock=block
                 break
               }catch(error){
@@ -371,16 +450,18 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           content.locale.blocks=blocks
         }
         normalizeSpecialPageSlug(content)
-        await validateGeneratedContent(content,reader,model.appearance.themeId,pluginIds)
+        const siteId=String(job.site_id)
+        const promoted=await promoteKnowledgeAssets(context,siteId,content)
+        await validateGeneratedContent(promoted,reader,model.appearance.themeId,pluginIds)
         if(job.type==='generate_nodes'){
           await persistGeneratedNode(context,{
             jobId,
-            siteId:String(job.site_id),
-            content,
+            siteId,
+            content:promoted,
             revision:target.revision,
           })
         }else{
-          prepared.push({content,revision:target.revision})
+          prepared.push({content:promoted,revision:target.revision})
         }
       }catch(error){
         if(job.type!=='generate_nodes')throw error

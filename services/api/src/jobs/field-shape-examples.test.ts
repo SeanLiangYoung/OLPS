@@ -33,8 +33,10 @@ describe('fieldShapeExamples', () => {
       mediaId: { mediaId: string }
       assetId: { assetId: string }
     }
-    expect(media.mediaId).toEqual({ mediaId: 'media-example-id' })
-    expect(media.assetId).toEqual({ assetId: 'asset-example-id' })
+    expect(media.mediaId).toEqual({ mediaId: '<mediaId from draft media library>' })
+    expect(media.assetId).toEqual({ assetId: '<assetId from knowledgeAssets>' })
+    expect(String(media.mediaId.mediaId)).toContain('<')
+    expect(String(media.assetId.assetId)).toContain('<')
   })
 
   it('包含 text 与 boolean 等常用类型', () => {

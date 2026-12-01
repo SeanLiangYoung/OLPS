@@ -38,9 +38,9 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 
 ### 2.1 知识库素材注入与提升
 
-选中 `knowledgeDocumentIds` 时，Job 快照附带关联 `knowledgeAssets`（来自投影 `knowledge_documents.asset_refs` 与 `knowledge_assets`），字段包括 `assetId`、`role`、`sourcePath`、`mimeType`、`caption`、`width`、`height`。未选资料时不查询资产表。
+选中 `knowledgeDocumentIds` 时，Job 快照附带关联 `knowledgeAssets`（来自投影 `knowledge_documents.asset_refs`，若为空则按文档与素材的 `source_path` 产品目录邻近关系补全，并写回 `asset_refs`）与 `assetOwnership`（文档→素材）。字段包括 `assetId`、`role`、`sourcePath`、`mimeType`、`caption`、`width`、`height`。未选资料时不查询资产表。按节点生成时只把该节点命中文档对应的素材注入提示词。
 
-系统提示要求：事实以知识库为准；媒体字段只能引用清单中的资产；按角色选用（例如禁止把 `qr_code` 当作产品主图）。
+系统提示与 `mediaGuidance`：事实以知识库为准；媒体只能引用清单中的 `assetId` 或草稿已有 `mediaId`；`knowledgeAssets` 为空时禁止编造 id，并去掉含必填媒体的大纲区块；`fieldShapes` 中带 `<>` 的字符串只作形状示例。按角色选用（例如禁止把 `qr_code` 当作产品主图）。
 
 生成结果写入草稿前，`promoteKnowledgeAssets`：
 

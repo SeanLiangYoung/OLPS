@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest'
+import {
+  BLOCK_GENERATION_OUTPUT,
+  OUTLINE_GENERATION_OUTPUT,
+  buildBlockPromptContext,
+  buildOutlinePromptContext,
+  type GenerationLinkTarget,
+  type GenerationKnowledgeAsset,
+  type GenerationKnowledgeDocument,
+} from './generation-prompt-context.js'
+
+const knowledge: GenerationKnowledgeDocument[] = [
+  { documentId: 'doc-1', title: 'Company', content: 'About the company' },
+]
+
+const knowledgeAssets: GenerationKnowledgeAsset[] = [
+  {
+    assetId: 'asset-1',
+    role: 'product',
+    sourcePath: 'a.jpg',
+    mimeType: 'image/jpeg',
+    caption: null,
+    width: 100,
+    height: 80,
+  },
+]
+
+const linkTargets: GenerationLinkTarget[] = [
+  { ref: 'page', id: 'page-contact', title: 'Contact', path: '/en/contact/' },
+]
+
+describe('buildOutlinePromptContext', () => {
+  it('只保留大纲所需字段，不含完整 content / plugins / connectors / request', () => {
+    const context = buildOutlinePromptContext({
+      locale: 'en',
+      pageRole: 'home',
+      title: 'Home',
+      requirements: 'Hero and products',
+      knowledge,
+      knowledgeAssets,
+      mediaGuidance: 'use assets',
+      blocks: [
+        {
+          type: 'theme/hero',
+          name: 'Hero',
+          description: 'Hero section',
+          accepts: [],
+          fieldTypes: ['text', 'link'],
+        },
+      ],
+    })
+
+    expect(context).toEqual({
+      locale: 'en',
+      pageRole: 'home',
+      title: 'Home',
+      requirements: 'Hero and products',
+      knowledge,
+      knowledgeAssets,
+      mediaGuidance: 'use assets',
+      blocks: [
+        {
+          type: 'theme/hero',
+          name: 'Hero',
+          description: 'Hero section',
+          accepts: [],
+          fieldTypes: ['text', 'link'],
+        },
+      ],
+      output: OUTLINE_GENERATION_OUTPUT,
+    })
+    expect(context).not.toHaveProperty('content')
+    expect(context).not.toHaveProperty('meta')
+    expect(context).not.toHaveProperty('ref')
+    expect(context).not.toHaveProperty('plugins')
+    expect(context).not.toHaveProperty('connectors')
+    expect(context).not.toHaveProperty('request')
+    expect(context).not.toHaveProperty('fieldShapes')
+    expect(OUTLINE_GENERATION_OUTPUT).toContain('id')
+    expect(OUTLINE_GENERATION_OUTPUT).toContain('type')
+    expect(OUTLINE_GENERATION_OUTPUT).toContain('requirements')
+    expect(OUTLINE_GENERATION_OUTPUT).toMatch(/禁止/)
+  })
+
+  it('pageRole 为空时输出 null', () => {
+    const context = buildOutlinePromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'About',
+      requirements: 'Company profile',
+      knowledge: [],
+      knowledgeAssets: [],
+      mediaGuidance: 'no assets',
+      blocks: [],
+    })
+    expect(context.pageRole).toBeNull()
+  })
+})
+
+describe('buildBlockPromptContext', () => {
+  it('只保留本区块字段与收紧后的 output，不含完整 content 外壳', () => {
+    const fields = [
+      { key: 'heading', type: 'text', label: 'Heading', required: true, translatable: true },
+      { key: 'buttonLink', type: 'link', label: 'Button link', required: false, translatable: false },
+    ]
+    const context = buildBlockPromptContext({
+      locale: 'en',
+      pageRole: 'home',
+      title: 'Home',
+      knowledge,
+      knowledgeAssets,
+      linkTargets,
+      block: {
+        id: 'hero',
+        type: 'theme/hero',
+        requirements: 'Company introduction with CTA',
+      },
+      fields,
+      fieldShapes: { heading: '示例短文本', buttonLink: { external: {}, internal: {} } },
+      mediaGuidance: 'use assets',
+    })
+    expect(context.mediaGuidance).toBe('use assets')
+
+    expect(context.locale).toBe('en')
+    expect(context.pageRole).toBe('home')
+    expect(context.title).toBe('Home')
+    expect(context.knowledge).toEqual(knowledge)
+    expect(context.block).toEqual({
+      id: 'hero',
+      type: 'theme/hero',
+      requirements: 'Company introduction with CTA',
+    })
+    expect(context.fields).toEqual(fields)
+    expect(context.fieldShapes).toEqual({
+      heading: '示例短文本',
+      buttonLink: { external: {}, internal: {} },
+    })
+    expect(context.linkTargets).toEqual(linkTargets)
+    expect(context.output).toBe(BLOCK_GENERATION_OUTPUT)
+    expect(context).not.toHaveProperty('content')
+    expect(context).not.toHaveProperty('meta')
+    expect(context).not.toHaveProperty('ref')
+    expect(context).not.toHaveProperty('plugins')
+    expect(context).not.toHaveProperty('connectors')
+    expect(context).not.toHaveProperty('request')
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/props/)
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/children/)
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/禁止/)
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/ref/)
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/meta/)
+    expect(BLOCK_GENERATION_OUTPUT).toMatch(/locale/)
+  })
+
+  it('字段不含 link 时不带 linkTargets', () => {
+    const context = buildBlockPromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'Home',
+      knowledge: [],
+      knowledgeAssets,
+      linkTargets,
+      block: { id: 'intro', type: 'core/html', requirements: 'Intro html' },
+      fields: [{ key: 'html', type: 'richtext', label: 'HTML', required: true, translatable: true }],
+      fieldShapes: { html: { type: 'doc', content: [] } },
+      mediaGuidance: 'use assets',
+    })
+    expect(context).not.toHaveProperty('linkTargets')
+  })
+
+  it('字段不含 media / mediaList 时不带 knowledgeAssets', () => {
+    const context = buildBlockPromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'Home',
+      knowledge: [],
+      knowledgeAssets,
+      linkTargets: [],
+      block: { id: 'hero', type: 'theme/hero', requirements: 'Hero' },
+      fields: [
+        { key: 'heading', type: 'text', label: 'Heading', required: true, translatable: true },
+        { key: 'buttonLink', type: 'link', label: 'Link', required: false, translatable: false },
+      ],
+      fieldShapes: { heading: 't', buttonLink: {} },
+      mediaGuidance: 'use assets',
+    })
+    expect(context).not.toHaveProperty('knowledgeAssets')
+    expect(context.linkTargets).toEqual([])
+  })
+
+  it('字段含 media 时保留 knowledgeAssets', () => {
+    const context = buildBlockPromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'Home',
+      knowledge: [],
+      knowledgeAssets,
+      linkTargets: [],
+      block: { id: 'gallery', type: 'core/gallery', requirements: 'Images' },
+      fields: [{ key: 'images', type: 'mediaList', label: 'Images', required: false, translatable: false }],
+      fieldShapes: { images: [] },
+      mediaGuidance: 'use assets',
+    })
+    expect(context.knowledgeAssets).toEqual(knowledgeAssets)
+  })
+
+  it('rewrite 时可附带已有 props', () => {
+    const context = buildBlockPromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'Home',
+      knowledge: [],
+      knowledgeAssets: [],
+      linkTargets: [],
+      block: { id: 'hero', type: 'theme/hero', requirements: 'Rewrite heading' },
+      fields: [{ key: 'heading', type: 'text', label: 'Heading', required: true, translatable: true }],
+      fieldShapes: { heading: '示例' },
+      mediaGuidance: 'no assets',
+      existingProps: { heading: 'Old heading' },
+    })
+    expect(context.existingProps).toEqual({ heading: 'Old heading' })
+  })
+})

@@ -649,6 +649,7 @@ export async function rebuildKnowledgeProjection(input: {
       assets += partial.assets
     }
     const manualDocuments = await rebuildManualDocumentsProjection(client, kbId, projectDir)
+    await refreshDocumentAssetRefs(client, kbId)
 
     return {
       siteId: input.siteId,
@@ -659,4 +660,72 @@ export async function rebuildKnowledgeProjection(input: {
       imports: importIds.length,
     }
   })
+}
+
+/** 与 API Job 相同的产品目录邻近规则，重建投影后写回 asset_refs */
+function productFolderRoot(sourcePath: string): string | null {
+  const normalized = sourcePath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length < 2) return null
+  if (parts[parts.length - 1]!.includes('.')) parts.pop()
+  while (parts.length > 0) {
+    const leaf = parts[parts.length - 1]!
+    if (
+      /^(下载文档|产品主图.*|产品详情.*|images?|img|assets?|media)$/i.test(leaf) ||
+      leaf.includes('产品主图') ||
+      leaf.includes('产品详情') ||
+      leaf.includes('下载文档')
+    ) {
+      parts.pop()
+      continue
+    }
+    break
+  }
+  const productIndex = parts.findIndex(
+    (part) => /^产品\d+/u.test(part) || /^product[-_]?\d+/i.test(part),
+  )
+  if (productIndex >= 0) {
+    return `${parts.slice(0, productIndex + 1).join('/')}/`
+  }
+  if (parts.length < 3) return null
+  return `${parts.join('/')}/`
+}
+
+async function refreshDocumentAssetRefs(client: pg.PoolClient, kbId: string): Promise<void> {
+  const documents = await client.query(
+    'SELECT doc_id, source_path, asset_refs FROM knowledge_documents WHERE kb_id = $1',
+    [kbId],
+  )
+  const assets = await client.query('SELECT asset_id, source_path FROM knowledge_assets WHERE kb_id = $1', [kbId])
+  const assetsByRoot = new Map<string, string[]>()
+  for (const asset of assets.rows) {
+    const root = productFolderRoot(String(asset.source_path))
+    if (!root) continue
+    const list = assetsByRoot.get(root) ?? []
+    list.push(String(asset.asset_id))
+    assetsByRoot.set(root, list)
+  }
+  for (const document of documents.rows) {
+    const ids = new Set<string>()
+    const previous = Array.isArray(document.asset_refs)
+      ? document.asset_refs.map((ref: unknown) => String(ref))
+      : []
+    for (const ref of previous) {
+      if (ref) ids.add(ref)
+    }
+    if (typeof document.source_path === 'string' && document.source_path) {
+      const root = productFolderRoot(document.source_path)
+      if (root) {
+        for (const assetId of assetsByRoot.get(root) ?? []) ids.add(assetId)
+      }
+    }
+    const nextRefs = [...ids]
+    if (nextRefs.length === previous.length && nextRefs.every((id, index) => id === previous[index])) {
+      continue
+    }
+    await client.query('UPDATE knowledge_documents SET asset_refs = $2::jsonb, updated_at = NOW() WHERE doc_id = $1', [
+      document.doc_id,
+      JSON.stringify(nextRefs),
+    ])
+  }
 }

@@ -24,12 +24,14 @@ type KnowledgeAssetSnapshot={
 type JobRequestSnapshot={
   knowledge:Array<{documentId:string;title:string;content:string}>
   knowledgeAssets:KnowledgeAssetSnapshot[]
+  assetOwnership:Record<string,string[]>
 }
 
 it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统提示含角色约束',async()=>{
-  expect(cmsJobSystemPrompt).toContain('媒体字段只能引用清单中的资产')
+  expect(cmsJobSystemPrompt).toContain('knowledgeAssets')
   expect(cmsJobSystemPrompt).toContain('qr_code')
   expect(cmsJobSystemPrompt).toMatch(/按角色选用|禁止.*角色/)
+  expect(cmsJobSystemPrompt).toMatch(/禁止编造|fieldShapes/)
 
   const url=process.env.TEST_DATABASE_URL!
   if(!new URL(url).pathname.includes('_test_'))throw new Error('只允许测试数据库')
@@ -81,11 +83,13 @@ it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统
     const emptySnapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[withoutKnowledge.jobId])).rows[0].request as JobRequestSnapshot
     expect(emptySnapshot.knowledge).toEqual([])
     expect(emptySnapshot.knowledgeAssets).toEqual([])
+    expect(emptySnapshot.assetOwnership).toEqual({})
 
     const withEmptyIds=await submitCmsJob(context,'propose_site_structure',{...baseRequest,knowledgeDocumentIds:[]},'empty-ids')
     const emptyIdsSnapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[withEmptyIds.jobId])).rows[0].request as JobRequestSnapshot
     expect(emptyIdsSnapshot.knowledge).toEqual([])
     expect(emptyIdsSnapshot.knowledgeAssets).toEqual([])
+    expect(emptyIdsSnapshot.assetOwnership).toEqual({})
 
     const withKnowledge=await submitCmsJob(
       context,
@@ -118,6 +122,33 @@ it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统
       },
     ]))
     expect(snapshot.knowledgeAssets.some(asset=>asset.assetId===orphanAssetId)).toBe(false)
+    expect(snapshot.assetOwnership[docId]?.sort()).toEqual([...assetRefs].sort())
+
+    const pathDocId=randomUUID()
+    const pathAssetId=randomUUID()
+    await client.query(
+      `INSERT INTO knowledge_assets(
+        asset_id,kb_id,import_id,source_path,fingerprint,mime_type,byte_size,
+        width,height,role,caption,storage_key,created_at,updated_at
+      ) VALUES ($1,$2,NULL,'raw/sources/展示/分类8：Weichai/产品1/产品主图+副图/1.jpg','fp-path','image/jpeg',900,600,400,'product_image',NULL,'assets/path.jpg',NOW(),NOW())`,
+      [pathAssetId,kb.kb_id],
+    )
+    await client.query(
+      `INSERT INTO knowledge_documents(doc_id,kb_id,title,content,kind,source_path,asset_refs,created_at,updated_at)
+       VALUES($1,$2,'路径关联产品','正文','wiki_page','raw/sources/展示/分类8：Weichai/产品1/下载文档/说明.pdf','[]'::jsonb,NOW(),NOW())`,
+      [pathDocId,kb.kb_id],
+    )
+    const pathJob=await submitCmsJob(
+      context,
+      'propose_site_structure',
+      {...baseRequest,knowledgeDocumentIds:[pathDocId]},
+      'with-path-associated-assets',
+    )
+    const pathSnapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[pathJob.jobId])).rows[0].request as JobRequestSnapshot
+    expect(pathSnapshot.knowledgeAssets.map(asset=>asset.assetId)).toEqual([pathAssetId])
+    expect(pathSnapshot.assetOwnership[pathDocId]).toEqual([pathAssetId])
+    const storedRefs=(await client.query('SELECT asset_refs FROM knowledge_documents WHERE doc_id=$1',[pathDocId])).rows[0].asset_refs
+    expect(storedRefs).toEqual([pathAssetId])
   }finally{
     client.release()
     await pool.end()

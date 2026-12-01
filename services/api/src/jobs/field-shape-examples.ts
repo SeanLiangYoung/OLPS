@@ -20,11 +20,15 @@ export const fieldShapeExamples: Record<string, unknown> = {
     external: { kind: 'external', url: 'https://example.com', newWindow: true },
     internal: { kind: 'internal', target: { ref: 'page', id: 'home' } },
   },
+  // 占位字符串故意带 <>，避免模型当成可提交的真实 id
   media: {
-    mediaId: { mediaId: 'media-example-id' },
-    assetId: { assetId: 'asset-example-id' },
+    mediaId: { mediaId: '<mediaId from draft media library>' },
+    assetId: { assetId: '<assetId from knowledgeAssets>' },
   },
-  mediaList: [{ mediaId: 'media-example-id' }, { assetId: 'asset-example-id' }],
+  mediaList: [
+    { mediaId: '<mediaId from draft media library>' },
+    { assetId: '<assetId from knowledgeAssets>' },
+  ],
   reference: { ref: 'item', id: 'item-example-id' },
   table: [{ label: '列值', value: 1 }],
   list: [{ text: '列表项' }],
