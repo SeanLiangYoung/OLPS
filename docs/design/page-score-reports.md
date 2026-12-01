@@ -290,7 +290,36 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 - 结构表增加「迫切程度」列：按节点 `contentId`（与结构 `nodeId` 一致）展示 `urgency` 色点。无报告为灰 `#c0c4cc`；`critical` / `high` 为红 `#f56c6c`；`medium` 为黄 `#e6a23c`；`low` 为绿 `#67c23a`。`queued` / `running` 使用脉冲灰点。
 - 页面在当前草稿与语言下请求 `GET /api/drafts/:draftId/content-scores?locale=`，建成 `Record<nodeId, summary>` 传给结构表；存在 `queued` / `running` 时短轮询；`score_nodes` Job 结束后立即刷新。
 
-## 10. 示例 JSON（表行形状）
+## 10. Admin 页面管理
+
+实现位置：`apps/admin` 的 `CmsContentsPage` + `CmsPageScoreReportDrawer`；色档映射见 `page-score-display.ts`（与 §4 一致）。
+
+### 10.1 列表「评分」列
+
+- 页面管理（`/pages`，含 `listingAllPages`）及其他内容列表，均按 `ref` + `contentId`（行 `id`）匹配 `GET /api/drafts/:draftId/content-scores?locale=` 返回的最新摘要。
+- `queued` / `running`：单元格显示 loading。
+- `completed`：urgency 色点 + score 数字徽章（badge 色按 §4.2）。
+- `failed`：显示失败提示；点击可打开抽屉查看 `error`。
+- 无报告：灰色色点与「—」。
+- 点击评分单元格或「查看报告」打开详情抽屉。
+
+### 10.2 轮询
+
+- `draftId` / `locale` 变化时拉取 content-scores。
+- 列表中存在 `queued` / `running` 时按约 2–3 秒间隔轮询；全部进入终态（`completed` / `failed`）后停止。
+
+### 10.3 报告详情抽屉
+
+打开时请求 `GET /api/drafts/:draftId/content/:ref/:id/score-report?locale=`。
+
+| 状态 | 展示 |
+|------|------|
+| `queued` / `running` | 抽屉内 loading；可自轮询直至终态 |
+| `completed` | `score`、`urgency`、`grade`、`summary`（`headline` / `topIssues`，若有）、`breakdown` 各维度、`ruleVersion` |
+| `failed` | `error` |
+| `404` | 明确「当前内容无评分报告」文案 |
+
+## 11. 示例 JSON（表行形状）
 
 ```json
 {

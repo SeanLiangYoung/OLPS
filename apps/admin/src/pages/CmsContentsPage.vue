@@ -1,14 +1,25 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Loading } from '@element-plus/icons-vue'
 import type { FieldDefinition } from '@olps/domain'
 import { api, ApiError, getSelectedDraftId } from '../api'
 import { listCmsContent } from '../cms-config-api'
 import { filterSitePages, sitePageTypeLabels, sortSitePages } from '../cmsAllPages'
 import { contentLocale } from '../cms-state'
 import { selectedDraftIdState } from '../workspaceSession'
+import {
+  formatPageScore,
+  indexPageScoresByContent,
+  pageScoreInFlight,
+  pageScoreLookupKey,
+  scoreBadgeType,
+  urgencyDotColor,
+  type PageScoreListItem,
+} from '../page-score-display'
 import CmsFieldEditor from '../editor/CmsFieldEditor.vue'
 import CmsGroupTree, { type GroupTreeNode } from '../components/CmsGroupTree.vue'
+import CmsPageScoreReportDrawer from '../components/CmsPageScoreReportDrawer.vue'
 
 type Content = { ref: 'page' | 'collection' | 'group' | 'item'; meta: Record<string, unknown>; locale: { locale: string; title: string; slug?: string; fields?: Record<string, unknown> }; collectionId?: string }
 const route = useRoute(); const router = useRouter()
@@ -24,8 +35,19 @@ const error = ref(''); const message = ref(''); const busy = ref(false); const l
 const creating = ref(false); const deleting = ref<Content | null>(null)
 const title = ref(''); const slug = ref(''); const parentId = ref(''); const chosenGroups = ref<string[]>([])
 const fields = ref<Record<string, unknown>>({})
+const scoreItems = ref<PageScoreListItem[]>([])
+const scoreMap = computed(() => indexPageScoresByContent(scoreItems.value))
+const scoreDrawerOpen = ref(false)
+const scoreTarget = ref<{ contentRef: string; contentId: string } | null>(null)
 let generation=0
-onUnmounted(()=>{generation++})
+let scoreGeneration=0
+let scorePollTimer: ReturnType<typeof setTimeout> | null = null
+const SCORE_POLL_MS = 2500
+onUnmounted(()=>{
+  generation++
+  scoreGeneration++
+  clearScorePoll()
+})
 const customFields = computed(() => kind.value === 'item' ? (definition.value?.meta.fields as FieldDefinition[] | undefined) ?? [] : [])
 const levels = computed(() => (definition.value?.meta.levels as Array<{ levelId: string; name: string }> | undefined) ?? [])
 const draftId = computed(() => selectedDraftIdState.value)
@@ -35,6 +57,51 @@ const deleteVisible = computed({
   get: () => !!deleting.value,
   set: (value: boolean) => { if (!value) deleting.value = null },
 })
+
+function clearScorePoll(): void {
+  if (scorePollTimer != null) {
+    clearTimeout(scorePollTimer)
+    scorePollTimer = null
+  }
+}
+
+function scoreFor(entry: Content): PageScoreListItem | undefined {
+  return scoreMap.value.get(pageScoreLookupKey(entry.ref, id(entry)))
+}
+
+function openScoreReport(entry: Content): void {
+  scoreTarget.value = { contentRef: entry.ref, contentId: id(entry) }
+  scoreDrawerOpen.value = true
+}
+
+async function loadContentScores(options: { quiet?: boolean } = {}): Promise<void> {
+  const selectedDraft = selectedDraftIdState.value
+  const selectedLocale = contentLocale.value
+  if (!selectedDraft || !selectedLocale) {
+    scoreItems.value = []
+    clearScorePoll()
+    return
+  }
+  const version = ++scoreGeneration
+  try {
+    const result = await api<{ items: PageScoreListItem[] }>(
+      'GET',
+      `/api/drafts/${selectedDraft}/content-scores?locale=${encodeURIComponent(selectedLocale)}`,
+    )
+    if (version !== scoreGeneration) return
+    scoreItems.value = result.items ?? []
+    clearScorePoll()
+    if (pageScoreInFlight(scoreItems.value)) {
+      scorePollTimer = setTimeout(() => {
+        void loadContentScores({ quiet: true })
+      }, SCORE_POLL_MS)
+    }
+  } catch (reason) {
+    if (version !== scoreGeneration) return
+    clearScorePoll()
+    if (!options.quiet) error.value = (reason as Error).message
+  }
+}
 
 async function loadAllSitePages(selectedDraft: string, selectedLocale: string, version: number): Promise<Content[] | null> {
   const root = `/api/drafts/${selectedDraft}`
@@ -97,6 +164,7 @@ async function load(append = false): Promise<void> {
   finally { if (version === generation && !append) loading.value = false }
 }
 watch([() => route.path, tab, contentLocale, selectedDraftIdState], () => { cursor.value = null; void load() }, { immediate: true })
+watch([contentLocale, selectedDraftIdState], () => { void loadContentScores() }, { immediate: true })
 function edit(entry: Content): void {
   const targetCollection = collectionId.value || entry.collectionId
   void router.push({
@@ -215,10 +283,42 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220">
+        <el-table-column label="评分" width="160">
+          <template #default="{ row }">
+            <button
+              type="button"
+              class="score-cell"
+              data-testid="page-score-cell"
+              @click="openScoreReport(row)"
+            >
+              <template v-if="!scoreFor(row)">
+                <span class="urgency-dot" :style="{ backgroundColor: urgencyDotColor(null) }" />
+                <span class="score-empty">—</span>
+              </template>
+              <template v-else-if="scoreFor(row)!.status === 'queued' || scoreFor(row)!.status === 'running'">
+                <el-icon class="is-loading" :size="16"><Loading /></el-icon>
+                <span class="score-status">评分中</span>
+              </template>
+              <template v-else-if="scoreFor(row)!.status === 'failed'">
+                <el-tag type="danger" size="small">失败</el-tag>
+              </template>
+              <template v-else>
+                <span
+                  class="urgency-dot"
+                  :style="{ backgroundColor: urgencyDotColor(scoreFor(row)!.urgency) }"
+                />
+                <el-tag :type="scoreBadgeType(scoreFor(row)!.score)" size="small">
+                  {{ formatPageScore(scoreFor(row)!.score) }}
+                </el-tag>
+              </template>
+            </button>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="280">
           <template #default="{ row }">
             <div class="row">
               <el-button @click="edit(row)">编辑内容</el-button>
+              <el-button link type="primary" @click="openScoreReport(row)">查看报告</el-button>
               <el-button type="danger" plain @click="deleting = row">删除</el-button>
             </div>
           </template>
@@ -293,6 +393,14 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
         <el-button @click="deleting = null">取消</el-button>
       </template>
     </el-dialog>
+
+    <CmsPageScoreReportDrawer
+      v-model="scoreDrawerOpen"
+      :draft-id="draftId"
+      :content-ref="scoreTarget?.contentRef || ''"
+      :content-id="scoreTarget?.contentId || ''"
+      :locale="contentLocale"
+    />
   </section>
 </template>
 
@@ -304,4 +412,17 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .load-more { margin-top: 16px; }
 .dialog-actions { margin-top: 8px; }
+.score-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.urgency-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+.score-empty, .score-status { color: #909399; }
 </style>
