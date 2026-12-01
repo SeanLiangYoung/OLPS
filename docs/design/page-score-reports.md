@@ -79,15 +79,30 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
   ON page_score_reports(draft_id, ref, content_id, locale, created_at DESC)
 ```
 
-## 6. API 草案
+## 6. 存储层
 
-权限与普通内容编辑相同：草稿所有者。
+实现位置：`services/api/src/page-scoring/store.ts`。
 
-### 6.1 草稿内容评分列表
+`report_id` 格式：`psr_` + UUID。
+
+| 方法 | 行为 |
+|------|------|
+| `insertQueued({ draftId, ref, contentId, locale, revision, trigger })` | 插入 `status=queued`，`created_at=now`，评分字段为空；返回 `reportId` |
+| `markRunning(reportId)` | 置为 `running` |
+| `markCompleted(reportId, { score, urgency, grade, summary, breakdown, ruleVersion })` | 置为 `completed`，写入评分字段，`completed_at=now`，清空 `error` |
+| `markFailed(reportId, error)` | 置为 `failed`，写入 `error`，`completed_at=now` |
+| `latestByContent(draftId, ref, contentId, locale)` | 该节点最新一条完整报告；无记录返回 `null` |
+| `listLatestForDraft(draftId, locale)` | 每个 `(ref, content_id)` 最新一条摘要（不含 `summary` / `breakdown` / `ruleVersion` / `error` / `draftId`） |
+
+## 7. API
+
+权限与普通内容编辑相同：`requireAuth` + `draft_owners`（草稿所有者）。路由挂载于 `services/api/src/page-scoring/routes.ts`。
+
+### 7.1 草稿内容评分列表
 
 `GET /api/drafts/:draftId/content-scores?locale=`
 
-- `locale` 必填。
+- `locale` 必填；缺省或空字符串返回 `400`（`VALIDATION_FAILED`）。
 - 返回该草稿在指定语言下，各内容节点的**最新一条**报告摘要。
 - 列表项含：`reportId`、`ref`、`contentId`、`locale`、`revision`、`status`、`score`、`urgency`、`grade`、`trigger`、`createdAt`、`completedAt`。
 - 列表不返回完整 `summary` / `breakdown`。
@@ -115,13 +130,13 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
 }
 ```
 
-### 6.2 单节点评分报告详情
+### 7.2 单节点评分报告详情
 
 `GET /api/drafts/:draftId/content/:ref/:id/score-report?locale=`
 
-- `locale` 必填。
+- `locale` 必填；缺省或空字符串返回 `400`（`VALIDATION_FAILED`）。
 - 返回该节点最新一条完整报告，含 `summary`、`breakdown`、`ruleVersion`、`error`。
-- 尚无报告时返回 404。
+- 尚无报告时返回 `404`（`NOT_FOUND`）。
 
 响应示例：
 
@@ -154,7 +169,7 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
 }
 ```
 
-### 6.3 入队评分 Job
+### 7.3 入队评分 Job
 
 `POST /api/jobs/score_nodes`
 
@@ -191,7 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
 }
 ```
 
-## 7. 示例 JSON（表行形状）
+## 8. 示例 JSON（表行形状）
 
 ```json
 {

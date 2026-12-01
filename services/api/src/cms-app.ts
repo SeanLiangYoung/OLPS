@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { cmsSiteRoutes } from './cms-site-routes.js'
 import { contentRoutes } from './content-routes.js'
+import { pageScoreRoutes } from './page-scoring/routes.js'
 import { cmsPreviewRoutes, cmsPreviews } from './cms-preview-routes.js'
 import { createCmsPublicRoutes } from './cms-public-routes.js'
 import { mediaRoutes } from './media-routes.js'
@@ -44,6 +45,7 @@ cmsApp.route('/api', knowledgeImportRoutes)
 cmsApp.route('/api', knowledgeReviewRoutes)
 cmsApp.route('/api', cmsOverviewRoutes)
 cmsApp.route('/api', contentRoutes)
+cmsApp.route('/api', pageScoreRoutes)
 cmsApp.route('/api', mediaRoutes)
 cmsApp.route('/api', themeRoutes)
 cmsApp.route('/api', pluginRoutes)
