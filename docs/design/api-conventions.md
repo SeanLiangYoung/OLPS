@@ -340,7 +340,7 @@ PATCH                /api/sites/:siteId/knowledge-base/assets/:assetId
 }
 ```
 
-Job 请求必须含 `draftId`，服务端从草稿取得 `siteId` 和该网站知识库。请求中的 `knowledgeDocumentIds` 可选；未提供时不读取知识库，也不加载 `knowledgeAssets`。提供时快照含文档正文与关联素材清单；生成内容写入草稿前执行 `promoteKnowledgeAssets`，将 `{ assetId }` 提升为当前草稿的 `{ mediaId }`。
+Job 请求必须含 `draftId`，服务端从草稿取得 `siteId` 和该网站知识库。`knowledgeDocumentIds` 可选：未提供或为空时 Job 快照不预装资料，执行时根据节点要求与站点现状规划检索词，调用知识库 `/search` 后只装命中文档与关联 `knowledgeAssets`（Admin 生成流程不传该字段）；提供时按给定文档写入快照，执行期原样使用、不再检索。生成内容写入草稿前执行 `promoteKnowledgeAssets`，将 `{ assetId }` 提升为当前草稿的 `{ mediaId }`。
 
 SSE：
 

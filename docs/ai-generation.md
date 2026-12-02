@@ -8,9 +8,9 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 
 | 操作 | Job 类型 | 输入 | 结果 |
 |------|----------|------|------|
-| 整站结构提议 | `propose_site_structure` | 需求描述、网站知识库资料（可选）、语言 | 结构树：必备页面、其他页面、各内容类型的分组和条目，每个节点带标题和内容要点 |
+| 整站结构提议 | `propose_site_structure` | 需求描述、语言；服务端默认注入该站知识库 | 结构树：必备页面、其他页面、各内容类型的分组和条目，每个节点带标题和内容要点 |
 | 按结构批量生成 | `generate_nodes` | 已确认且草稿中已存在的结构树节点（后台勾选；通常先保存结构） | 逐节点覆盖区块树与搜索引擎信息；每节点成功后立即写入 |
-| 生成单个页面或条目 | `generate_node` | 对象类型、标题、需求描述、网站知识库资料（可选） | 新建或覆盖对象并写入区块树 |
+| 生成单个页面或条目 | `generate_node` | 对象类型、标题、需求描述；服务端默认注入该站知识库 | 新建或覆盖对象并写入区块树 |
 | 按指令修改 | `revise_node` | 对象、修改指令 | 修改后的区块树；指令没有涉及的区块保持原样 |
 | 重写单个区块 | `rewrite_block` | 对象、区块 ID、修改指令 | 只替换这个区块的 `props` |
 | 法律页面 | `generate_legal_pages` | 公司信息、已启用的连接器和插件、语言 | 隐私政策、服务条款、Cookie 政策的区块树 |
@@ -25,6 +25,7 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 - AI 收到的区块目录来自当前主题和已启用插件：每个区块的类型名、名称、说明、字段定义。
 - 模型分工：区块大纲调用使用 `AI_OUTLINE_MODEL`（未设置时回退 `AI_MODEL`）；单个区块的 `props` 与其余生成调用使用 `AI_MODEL`。配置见 [model-defaults.md](model-defaults.md)。
 - 新建内容（`generate_node` 且草稿中尚无该对象）先生成语言空壳：模型只返回 `{locale:...}`，禁止回传 `ref` / `meta`；形状不对时带 reminder 再生成一次。
+- 翻译（`translate_node` / `translate_site`）同样要求顶层 `{locale:...}`（值为完整目标语言文件）；提示词只注入源语言文件。若模型直接返回语言文件本体，服务端先归一成 `{locale:...}`；仍不通过时带 reminder 再生成一次。校验区块树 id/type/children 与源语言一致后，按源语言文件骨架合并译文：只保留区块字段定义内的 props，媒体与链接沿用源语言；`translate_site` 单个节点失败时继续处理后续节点，已成功节点写入草稿。
 - 生成页面区块分两步：
   1. 第一步输出区块大纲（区块类型和每个区块的内容要点），使用 `AI_OUTLINE_MODEL`。
   2. 第二步按大纲逐个生成区块的 `props`（使用 `AI_MODEL`）。每生成完一个区块就推送给前端，所以区块在画布上逐个出现。
@@ -34,12 +35,12 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
   3. 用 `ajv` 按区块字段定义校验；失败时把 `issues`（或等价错误详情）带回提示词再生成一次；第二次仍失败则该节点失败。
 - 图片与视频字段可以引用草稿媒体库中的 `{ mediaId }`，也可以在生成中间态引用知识库素材 `{ assetId }`（见下节）。
 - 站内链接只能引用已存在的对象，或者同一次结构提议里的节点。
-- 每个网站只有一个独立知识库。Job 可以通过 `knowledgeDocumentIds` 选择其中的资料；未提供时不读取知识库。资料需要供其他网站使用时先复制到目标网站。
-- 按节点裁剪知识库：用节点 `title` 与 `requirements` 对已选资料做词项重叠打分，取 top-N（默认 8）；0 命中时使用全部已选资料。
+- 每个网站只有一个独立知识库。生成时先根据节点要求与站点现状摘要规划检索词，再调用知识库服务 `/search`，只装入命中文档与关联素材。也可通过 `knowledgeDocumentIds` 显式限定范围（写入 Job 快照后原样使用，执行期不再检索；测试或程序调用可用，产品路径不依赖该字段）。资料需要供其他网站使用时先复制到目标网站。
+- 检索：模型规划至多 6 条 query（可含 `role` / `pathPrefix`），按命中分数排序取 top-N（默认 8）。`/search` 在扫盘前提下做关键词打分；零命中返回空资料，禁止回退为全库。
 
 ### 2.1 知识库素材注入与提升
 
-选中 `knowledgeDocumentIds` 时，Job 快照附带关联 `knowledgeAssets`（来自投影 `knowledge_documents.asset_refs`，若为空则按文档与素材的 `source_path` 产品目录邻近关系补全，并写回 `asset_refs`）与 `assetOwnership`（文档→素材）。字段包括 `assetId`、`role`、`sourcePath`、`mimeType`、`caption`、`width`、`height`。未选资料时不查询资产表。按节点生成时只把该节点命中文档对应的素材注入提示词。
+检索命中或显式选定的文档会附带关联 `knowledgeAssets`（来自投影 `knowledge_documents.asset_refs`，若为空则按文档与素材的 `source_path` 产品目录邻近关系补全，并写回 `asset_refs`）与 `assetOwnership`（文档→素材）。字段包括 `assetId`、`role`、`sourcePath`、`mimeType`、`caption`、`width`、`height`。无命中时不装入资料。按节点生成时只把该节点检索结果注入提示词。
 
 系统提示与 `mediaGuidance`：事实以知识库为准；媒体只能引用清单中的 `assetId` 或草稿已有 `mediaId`；`knowledgeAssets` 为空时禁止编造 id，并去掉含必填媒体的大纲区块；`fieldShapes` 中带 `<>` 的字符串只作形状示例。按角色选用（例如禁止把 `qr_code` 当作产品主图）。
 
@@ -60,9 +61,9 @@ sequenceDiagram
   participant API as 管理 API
   participant AI as 模型接口
 
-  U->>Admin: 填写需求，选择网站知识库资料（可见关联素材统计）
+  U->>Admin: 填写需求
   Admin->>API: POST /api/jobs/propose_site_structure
-  API->>AI: 结构提议（含 knowledge 与 knowledgeAssets）
+  API->>AI: 结构提议（按需求检索知识库资料与关联素材）
   AI-->>API: 结构树
   API-->>Admin: 树形图
   U->>Admin: 增加、删除、修改、拖动节点后确认

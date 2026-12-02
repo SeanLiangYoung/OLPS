@@ -157,10 +157,10 @@
 ### W4-T2 Job 注入 knowledgeAssets
 
 - 提交：`d257532`（合入 `9a60fa5`）
-- 验收要求：快照资产数与 `asset_refs` 一致；未选资料不读库。
+- 验收要求：快照资产数与 `asset_refs` 一致；未传或空传 `knowledgeDocumentIds` 时快照不预装资料，执行期按规划检索后只装命中文档及其关联资产。
 - 状态：已验证。
 - 验证：`npm test -w @olps/api -- src/jobs/runner.knowledge-assets.integration.test.ts src/jobs/runner.integration.test.ts` 返回 0（2 例；无密钥路径）。
-- 证据：`JobSnapshot.knowledgeAssets` 按 `asset_refs` 注入；未选资料时为空；`cmsJobSystemPrompt` 含媒体引用与角色约束。
+- 证据：`JobSnapshot.knowledgeAssets` 按 `asset_refs`（及路径邻近补全）注入；默认全站与可选限定见 runner 集成测试；`cmsJobSystemPrompt` 含媒体引用与角色约束。
 
 ### W4-T3 promoteKnowledgeAssets
 
@@ -181,10 +181,9 @@
 ### W4-T5 AI 建站页素材统计展示
 
 - 提交：`1d15af2`（合入 `56a3207`）
-- 验收要求：无资料统计为 0；有关联资产数量≥1。
-- 状态：已验证。
-- 验证：`npm test -w @olps/api -- src/knowledge-documents-asset-refs.integration.test.ts` 返回 0（1 例）；`npm test -w @olps/admin -- src/summarizeSelectedKnowledgeAssets.test.ts` 返回 0（3 例）；`npm run typecheck -w @olps/admin` 返回 0。
-- 证据：文档列表 `assetRefs`/`assets`；`summarizeSelectedKnowledgeAssets`；`CmsAiPage.vue` 选中资料素材数量与角色分布。
+- 验收要求（当时）：无资料统计为 0；有关联资产数量≥1。
+- 状态：Job 默认按规划检索知识库并只装命中资料；显式 `knowledgeDocumentIds` 只装白名单。Admin 生成页不提供资料挑选与素材统计交互。文档列表通过投影 `assetRefs` / `assets` 展示关联素材。
+- 验证（现行）：`npm test -w @olps/api -- src/knowledge-documents-asset-refs.integration.test.ts`；Job 默认全站与可选 `knowledgeDocumentIds` 见 `src/jobs/runner.knowledge-assets.integration.test.ts`。
 
 ## Wave 5　MCP、文档与总验收
 

@@ -227,9 +227,9 @@ flowchart TD
 ### W4-T2 Job 注入 knowledgeAssets
 
 - 范围：`services/api/src/jobs/runner.ts` 快照与系统提示。
-- 方案：选中文档附带关联资产（`assetId`/`role`/`sourcePath`/`mimeType`/`caption`/宽高）；提示：媒体字段只能引用清单；禁止误用角色（如 `qr_code` 当产品主图）。
+- 方案：进入 Job 快照的文档附带关联资产（`assetId`/`role`/`sourcePath`/`mimeType`/`caption`/宽高）；提示：媒体字段只能引用清单；禁止误用角色（如 `qr_code` 当产品主图）。
 - 结果：生成中间态允许 `{ assetId }` 或已有 `{ mediaId }`。
-- 量化验收：快照中资产数与投影 `asset_refs` 一致；未选资料时不读库（现有语义保持）。
+- 量化验收：快照中资产数与投影 `asset_refs` 一致；未传或空传 `knowledgeDocumentIds` 时快照不预装，执行期按规划检索后只装命中文档及其关联资产。
 - 验证：Job 集成测试返回 0。
 
 ### W4-T3 promoteKnowledgeAssets
@@ -251,10 +251,7 @@ flowchart TD
 
 ### W4-T5 AI 建站页素材统计展示
 
-- 范围：`apps/admin/src/pages/CmsAiPage.vue` 选资料时展示关联素材统计。
-- 结果：运营可见所选资料附带的素材数量/角色分布摘要。
-- 量化验收：无资料时统计为 0；有关联资产的资料显示数量≥1。
-- 验证：admin 测试返回 0。
+- 现行范围：Job 默认按规划检索知识库并只装命中资料；Admin 生成页不提供资料挑选与素材统计。文档列表展示投影 `assetRefs` / `assets`。
 
 ### Wave 4 门禁
 

@@ -495,7 +495,7 @@ type KnowledgeImport = {
 - 网站成员可以读取和修改该网站的知识库。
 - 跨网站共享资料通过复制完成。目标网站生成新的 `documentId`，`sourceDocumentId` 记录来源；复制后两份资料互不自动同步。
 - 删除来源资料不影响已经复制到其他网站的资料。
-- `assetRefs` 记录文档关联的知识库素材；AI Job 选中文档时据此注入 `knowledgeAssets`。
+- `assetRefs` 记录文档关联的知识库素材；AI Job 把检索命中或显式白名单文档对应的素材注入 `knowledgeAssets`。
 - `promotedMedia` 按草稿记录已提升的 `mediaId`；同一资产在同一草稿二次提升复用已有标识。
 - 素材角色由 Ingest 写入；置信度低于阈值时记为 `other` 并进入 reviews，Admin 可通过 `PATCH` 修正。
 

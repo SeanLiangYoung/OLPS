@@ -83,6 +83,6 @@ Contact 默认区块组合：`packages/domain/src/site-defaults.ts` 的 `createP
 - 覆盖所选节点的区块树与搜索引擎信息。
 - 区块生成顺序：`normalizeGeneratedProps`（`richtext` 字符串 → TipTap `doc`；`link` 字符串按规则规范）→ 可解析的 `/` 路径转 `internal` → `ajv` 失败时带 `issues` 再生成一次。
 - 大纲用 `AI_OUTLINE_MODEL`（未设回退 `AI_MODEL`）；区块 `props` 用 `AI_MODEL`。
-- 知识库按节点 top-N=8 词项重叠裁剪；0 命中使用全部已选资料。
+- 知识库按规划检索取 top-N=8；0 命中返回空资料，禁止回退为快照/全库。
 - 进度：`job_started.nodeTotal`；事件含 `node_skipped`。`generate_nodes` 每个节点校验成功后立即写入并发 `node_completed`；有失败节点时父 Job 为 `failed`，已成功写入的节点保留；前端显示部分完成。目标须已在磁盘存在（通常先 `save-structure`）。
 - 模板已用 `title` 渲染 H1 的 `page` / `item` / `group` / `collection`：禁止 `core/heading` level 1。`home` 与 `no-chrome` 一类无模板 H1 的页面允许可见主标题。
