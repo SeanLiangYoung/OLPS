@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { assertValidSchema, type BlockNode } from '@olps/domain'
-import { loadBlockRegistry, validateBlockProps } from '@olps/render'
+import { collectionListSourceError, loadBlockRegistry, validateBlockProps } from '@olps/render'
 import type { ManagedContent } from '../content-sandbox.js'
 import { ContentError } from '../content-sandbox.js'
 import type { SourceReader } from '@olps/render'
@@ -35,5 +35,8 @@ export async function validateGeneratedContent(content:ManagedContent,reader:Sou
       walk(block.children)
     }
   }
-  walk(content.locale.blocks as BlockNode[])
+  const blocks=content.locale.blocks as BlockNode[]
+  walk(blocks)
+  const sourceError=collectionListSourceError(content.ref,blocks)
+  if(sourceError)throw new ContentError('VALIDATION_FAILED',{field:'blocks',reason:sourceError,error:sourceError})
 }

@@ -172,6 +172,12 @@ export type {
 
 export { normalizeHtml } from './normalize-html.js'
 export { validateBlockProps } from './blocks/props-schema.js'
+export {
+  COLLECTION_LIST_CURRENT_SOURCE_ERROR,
+  COLLECTION_LIST_MISSING_COLLECTION_ID_ERROR,
+  assertCollectionListSourceForContent,
+  collectionListSourceError,
+} from './blocks/collection-list-source.js'
 
 export { createMemorySourceReader } from './memory-source-reader.js'
 export { inspectSeo } from './seo-checklist.js'

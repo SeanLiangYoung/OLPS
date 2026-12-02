@@ -3,7 +3,8 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type pg from 'pg'
 import type { SyncWorkspace } from '@olps/sync'
-import { assertValidSchema,validateCollectionFields,type CollectionDefinition,type MediaMeta } from '@olps/domain'
+import { assertValidSchema,validateCollectionFields,type BlockNode,type CollectionDefinition,type MediaMeta } from '@olps/domain'
+import { collectionListSourceError } from '@olps/render'
 import { withDraftLock } from './draft-lock.js'
 import { assertDraftOrdinaryEditAllowed } from './draft-ordinary-edit-guard.js'
 import { createContentIndexSchema, indexContent, removeContentIndex } from './content-index.js'
@@ -103,6 +104,11 @@ function validateContent(content: ManagedContent): void {
   assertValidSchema(metaSchema as Parameters<typeof assertValidSchema>[0],content.meta,'content.meta')
   assertValidSchema(localeSchema as Parameters<typeof assertValidSchema>[0],content.locale,'content.locale',ref === 'page' ? {pageRole:content.meta.role as never}:undefined)
   token(String(content.locale.locale))
+  const blocks = content.locale.blocks
+  if (Array.isArray(blocks)) {
+    const sourceError = collectionListSourceError(ref, blocks as BlockNode[])
+    if (sourceError) throw new ContentError('VALIDATION_FAILED', { field: 'blocks', reason: sourceError, error: sourceError })
+  }
 }
 
 async function usagesOf(context: ContentContext, ref: ContentKind, id: string, ownFiles: Set<string>): Promise<Array<{path: string; field: string}>> {
