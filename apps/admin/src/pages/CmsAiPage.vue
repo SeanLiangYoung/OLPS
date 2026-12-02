@@ -19,10 +19,6 @@ import CmsBasicInfoCompare, {
   type BasicInfoSnapshot,
 } from '../components/CmsBasicInfoCompare.vue'
 import {
-  summarizeSelectedKnowledgeAssets,
-  type KnowledgeDocumentWithAssets,
-} from '../summarizeSelectedKnowledgeAssets'
-import {
   applyJobProgressEvent,
   countGenerationNodes,
   emptyJobProgress,
@@ -35,6 +31,7 @@ import {
   serializeJobProgressStored,
   type JobProgressCounts,
 } from '../cms-job-progress'
+import { blockSelectLabel } from '../cms-block-labels'
 
 type Content = {
   ref: 'page' | 'collection' | 'group' | 'item'
@@ -52,14 +49,19 @@ type Job = {
   error?: unknown
 }
 type JobEvent = { eventId: number; type: string; payload: Record<string, unknown> }
-type KnowledgeDocument = KnowledgeDocumentWithAssets & {
-  title: string
-  assetRefs: string[]
-}
 type BasicInfoRevisions = { settings: string; plugins: string }
 type ContentScoreItem = GenerationTreeScoreSummary & {
   contentId: string
   reportId?: string
+}
+
+type OperationFormSnapshot = {
+  instruction: string
+  selectedTarget: string
+  selectedBlock: string
+  title: string
+  targetLocale: string
+  scope: 'all' | 'outdated'
 }
 
 const operation = ref<GenerationType>('extract_basic_info')
@@ -69,15 +71,12 @@ const createPageNodeId = ref(crypto.randomUUID())
 const targetLocale = ref('zh-CN')
 const scope = ref<'all' | 'outdated'>('all')
 const contents = ref<Content[]>([])
-const documents = ref<KnowledgeDocument[]>([])
-const knowledgeIds = ref<string[]>([])
 const nodes = ref<GenerationNode[]>([])
 const contentScores = ref<Record<string, GenerationTreeScoreSummary>>({})
-const selectedAssetSummary = computed(() =>
-  summarizeSelectedKnowledgeAssets(knowledgeIds.value, documents.value),
-)
 const selectedTarget = ref('')
 const selectedBlock = ref('')
+/** 各「处理内容」独立表单，切换时互不影响 */
+const formSnapshots = new Map<GenerationType, OperationFormSnapshot>()
 const job = ref<Job | null>(null)
 const error = ref('')
 const message = ref('')
@@ -141,14 +140,6 @@ const generatingNodes = computed(() => operation.value === 'generate_nodes')
 const scoringNodes = computed(() => operation.value === 'score_nodes')
 const creatingPage = computed(() => operation.value === 'generate_node')
 const hideGenerationForm = computed(() => generatingNodes.value || scoringNodes.value)
-const showKnowledgePicker = computed(
-  () =>
-    !extractingBasic.value &&
-    !proposingStructure.value &&
-    !generatingNodes.value &&
-    !scoringNodes.value &&
-    !creatingPage.value,
-)
 const showInstruction = computed(
   () =>
     !extractingBasic.value &&
@@ -165,15 +156,18 @@ const jobClosable = computed(
   () => !!job.value && ['completed', 'failed'].includes(job.value.status),
 )
 const showStructure = computed(() => structureOperations.has(operation.value))
+/** 当前处理内容对应的任务仍在进行中（不含已完成/失败） */
+const jobRunning = computed(
+  () =>
+    sending.value ||
+    (!!job.value &&
+      job.value.type === operation.value &&
+      !jobDismissed.value &&
+      !['completed', 'failed'].includes(job.value.status)),
+)
 /** 批量生成或评分报告进行中：整页只保留进度条 */
 const batchGenerationFocus = computed(
-  () =>
-    (generatingNodes.value || scoringNodes.value) &&
-    (sending.value ||
-      (!!job.value &&
-        job.value.type === operation.value &&
-        !jobDismissed.value &&
-        !['completed', 'failed'].includes(job.value.status))),
+  () => (generatingNodes.value || scoringNodes.value) && jobRunning.value,
 )
 /** 创建新页面：开始后表单换成进度条，直到关闭进度 */
 const createPageFocus = computed(
@@ -184,6 +178,10 @@ const createPageFocus = computed(
 )
 const nodesGenerationFocus = computed(
   () => batchGenerationFocus.value || createPageFocus.value,
+)
+/** 表单在任务进行中隐藏；批量生成 / 创建新页面另有整页进度布局 */
+const showOperationForm = computed(
+  () => !hideGenerationForm.value && !jobRunning.value && !createPageFocus.value,
 )
 const active = computed(
   () =>
@@ -196,14 +194,24 @@ const targetRequired = computed(() =>
   ['revise_node', 'rewrite_block', 'translate_node', 'generate_seo'].includes(operation.value),
 )
 const translating = computed(() => operation.value.startsWith('translate_'))
+const requiredFieldsReady = computed(() => {
+  if (creatingPage.value) return createPageReady.value
+  if (targetRequired.value && !selectedTarget.value) return false
+  if (operation.value === 'rewrite_block' && !selectedBlock.value) return false
+  if (operation.value === 'generate_nodes' && !nodes.value.length) return false
+  if (
+    operation.value === 'score_nodes' &&
+    (!nodes.value.length || selectedNodeIds.value.length === 0)
+  ) {
+    return false
+  }
+  return true
+})
 const startDisabled = computed(
   () =>
     !selectedDraftIdState.value ||
     (active.value && !sending.value) ||
-    (creatingPage.value && !createPageReady.value) ||
-    (operation.value === 'generate_nodes' && !nodes.value.length) ||
-    (operation.value === 'score_nodes' &&
-      (!nodes.value.length || selectedNodeIds.value.length === 0)),
+    !requiredFieldsReady.value,
 )
 
 function id(content: Content): string {
@@ -217,13 +225,44 @@ const collections = computed(() =>
     .filter((item) => item.ref === 'collection')
     .map((item) => ({ id: id(item), title: item.locale.title })),
 )
-const blockLabels: Record<string, string> = {
-  'core/html': '正文区域',
-  'core/text': '文字区域',
-  'core/image': '图片区域',
-  'core/columns': '分栏区域',
-  'core/collection-list': '内容列表',
-  'plugin/inquiry-form/form': '询盘表单',
+const blockOptions = computed(() =>
+  (target.value?.locale.blocks ?? []).map((block, index) => ({
+    id: block.id,
+    label: blockSelectLabel(block, index),
+  })),
+)
+
+function captureOperationForm(): OperationFormSnapshot {
+  return {
+    instruction: instruction.value,
+    selectedTarget: selectedTarget.value,
+    selectedBlock: selectedBlock.value,
+    title: title.value,
+    targetLocale: targetLocale.value,
+    scope: scope.value,
+  }
+}
+
+function syncTargetSelection(): void {
+  if (!contents.value.some((item) => `${item.ref}:${id(item)}` === selectedTarget.value)) {
+    selectedTarget.value = contents.value[0]
+      ? `${contents.value[0].ref}:${id(contents.value[0])}`
+      : ''
+  }
+  const blocks = target.value?.locale.blocks ?? []
+  if (!blocks.some((block) => block.id === selectedBlock.value)) {
+    selectedBlock.value = blocks[0]?.id ?? ''
+  }
+}
+
+function restoreOperationForm(snapshot: OperationFormSnapshot | undefined): void {
+  instruction.value = snapshot?.instruction ?? ''
+  selectedTarget.value = snapshot?.selectedTarget ?? ''
+  selectedBlock.value = snapshot?.selectedBlock ?? ''
+  title.value = snapshot?.title ?? ''
+  targetLocale.value = snapshot?.targetLocale ?? 'zh-CN'
+  scope.value = snapshot?.scope ?? 'all'
+  syncTargetSelection()
 }
 
 function businessError(value: unknown): string {
@@ -312,7 +351,6 @@ async function load() {
   connection.value = ''
   if (!selectedSiteIdState.value || !selectedDraftIdState.value) {
     contents.value = []
-    documents.value = []
     contentScores.value = {}
     clearBasicResult()
     structureLoading.value = false
@@ -322,13 +360,9 @@ async function load() {
   try {
     const base = `/api/drafts/${encodeURIComponent(selectedDraftIdState.value)}`
     const locale = encodeURIComponent(contentLocale.value)
-    const [pages, lists, knowledge] = await Promise.all([
+    const [pages, lists] = await Promise.all([
       api<{ pages: Content[] }>('GET', `${base}/pages?locale=${locale}&limit=100`),
       api<{ collections: Content[] }>('GET', `${base}/collections?locale=${locale}&limit=100`),
-      api<{ documents: KnowledgeDocument[] }>(
-        'GET',
-        `/api/sites/${encodeURIComponent(selectedSiteIdState.value)}/knowledge-base/documents`,
-      ),
     ])
     const extra = await Promise.all(
       lists.collections.flatMap((collection) =>
@@ -343,16 +377,7 @@ async function load() {
     )
     if (current !== generation) return
     contents.value = [...pages.pages, ...lists.collections, ...extra.flat()]
-    documents.value = knowledge.documents.map((document) => ({
-      ...document,
-      assetRefs: Array.isArray(document.assetRefs) ? document.assetRefs : [],
-      assets: Array.isArray(document.assets) ? document.assets : [],
-    }))
-    if (!contents.value.some((item) => `${item.ref}:${id(item)}` === selectedTarget.value)) {
-      selectedTarget.value = contents.value[0]
-        ? `${contents.value[0].ref}:${id(contents.value[0])}`
-        : ''
-    }
+    syncTargetSelection()
     const pending = localStorage.getItem(`olps_generation_${selectedDraftIdState.value}`)
     if (pending) {
       const pendingJob = (await api<{ job: Job }>('GET', `/api/jobs/${pending}`)).job
@@ -389,17 +414,22 @@ watch(
   () => {
     nodes.value = []
     selectedNodeIds.value = []
-    knowledgeIds.value = []
     contentScores.value = {}
+    formSnapshots.clear()
     clearBasicResult()
     void load()
   },
   { immediate: true },
 )
 watch(selectedTarget, () => {
-  selectedBlock.value = target.value?.locale.blocks?.[0]?.id ?? ''
+  const blocks = target.value?.locale.blocks ?? []
+  if (!blocks.some((block) => block.id === selectedBlock.value)) {
+    selectedBlock.value = blocks[0]?.id ?? ''
+  }
 })
-watch(operation, () => {
+watch(operation, (next, prev) => {
+  formSnapshots.set(prev, captureOperationForm())
+  restoreOperationForm(formSnapshots.get(next))
   error.value = ''
   message.value = ''
   if (extractingBasic.value) {
@@ -532,14 +562,16 @@ async function monitor(jobId: string, current: number) {
         const partial =
           jobProgressState.value.completed > 0 || jobProgressState.value.skipped > 0
         if (!partial) {
-          error.value = businessError(job.value.error)
+          error.value = businessError(job.value.result ?? job.value.error)
         } else if (!jobProgressState.value.lastFailureSummary) {
           jobProgressState.value = {
             ...jobProgressState.value,
             lastFailureSummary: failureTextFromPayload(
-              job.value.error && typeof job.value.error === 'object'
-                ? (job.value.error as Record<string, unknown>)
-                : { error: job.value.error },
+              job.value.result && typeof job.value.result === 'object'
+                ? (job.value.result as Record<string, unknown>)
+                : job.value.error && typeof job.value.error === 'object'
+                  ? (job.value.error as Record<string, unknown>)
+                  : { error: job.value.error },
               businessError,
             ),
           }
@@ -640,8 +672,7 @@ async function start() {
     await startExtractBasicInfo()
     return
   }
-  if (active.value || !selectedDraftIdState.value) return
-  if (creatingPage.value && !createPageReady.value) return
+  if (active.value || !selectedDraftIdState.value || !requiredFieldsReady.value) return
   if (scoringNodes.value && selectedNodeIds.value.length === 0) return
   const selectedNodes =
     operation.value === 'generate_nodes' || operation.value === 'score_nodes'
@@ -669,12 +700,6 @@ async function start() {
         proposingStructure.value || generatingNodes.value || scoringNodes.value
           ? ''
           : instruction.value.trim(),
-      knowledgeDocumentIds:
-        proposingStructure.value || generatingNodes.value || creatingPage.value
-          ? documents.value.map((document) => document.documentId)
-          : scoringNodes.value
-            ? []
-            : knowledgeIds.value,
     }
     jobDismissed.value = false
     if (targetRequired.value && target.value) {
@@ -847,15 +872,15 @@ const saveStructureDisabled = computed(
       <el-button
         class="operation-start"
         type="primary"
-        :loading="sending || nodesGenerationFocus"
-        :disabled="startDisabled || nodesGenerationFocus"
+        :loading="sending || nodesGenerationFocus || jobRunning"
+        :disabled="startDisabled || nodesGenerationFocus || jobRunning"
         @click="start"
       >{{
         extractingBasic
           ? sending
             ? '正在提取…'
             : '开始提取'
-          : sending || nodesGenerationFocus
+          : sending || nodesGenerationFocus || jobRunning
             ? '正在处理…'
             : '开始处理'
       }}</el-button>
@@ -923,11 +948,11 @@ const saveStructureDisabled = computed(
 
   <template v-else>
     <el-card
-      v-if="!hideGenerationForm || showJobProgress"
+      v-if="showOperationForm || showJobProgress"
       class="panel-card form-card"
       shadow="never"
     >
-      <el-form v-if="!hideGenerationForm" label-position="top" @submit.prevent="start">
+      <el-form v-if="showOperationForm" label-position="top" @submit.prevent="start">
         <fieldset :disabled="active" class="ai-fieldset">
           <el-form-item v-if="targetRequired" label="选择已有内容" required>
             <el-select v-model="selectedTarget" style="width: 100%">
@@ -942,9 +967,9 @@ const saveStructureDisabled = computed(
           <el-form-item v-if="operation === 'rewrite_block'" label="选择内容区域" required>
             <el-select v-model="selectedBlock" style="width: 100%">
               <el-option
-                v-for="block in target?.locale.blocks"
+                v-for="block in blockOptions"
                 :key="block.id"
-                :label="blockLabels[block.type] ?? '内容区域'"
+                :label="block.label"
                 :value="block.id"
               />
             </el-select>
@@ -991,23 +1016,14 @@ const saveStructureDisabled = computed(
               </el-select>
             </el-form-item>
           </template>
-          <el-form-item v-if="showKnowledgePicker" label="使用的网站资料">
-            <p v-if="!documents.length" class="muted">网站知识库中还没有资料。</p>
-            <el-checkbox-group v-else v-model="knowledgeIds" class="knowledge-options">
-              <el-checkbox
-                v-for="document in documents"
-                :key="document.documentId"
-                :value="document.documentId"
-              >{{ document.title }}</el-checkbox>
-            </el-checkbox-group>
-            <p class="asset-summary" aria-live="polite">关联素材：{{ selectedAssetSummary.summaryText }}</p>
-          </el-form-item>
-          <p v-else-if="proposingStructure" class="muted knowledge-hint">
-            规划网站结构时会使用知识库中的全部资料。
-          </p>
         </fieldset>
       </el-form>
-      <section v-if="showJobProgress && job" aria-label="内容生成进度" class="job-progress">
+      <section
+        v-if="showJobProgress && job"
+        aria-label="内容生成进度"
+        class="job-progress"
+        :class="{ 'job-progress-solo': !showOperationForm }"
+      >
         <div class="job-progress-header">
           <h2>{{ generationLabels[job.type] }}</h2>
           <el-button
@@ -1114,9 +1130,6 @@ const saveStructureDisabled = computed(
   flex: 0 0 auto;
   margin-bottom: 2px;
 }
-.knowledge-hint {
-  margin: 0;
-}
 .extract-panel,
 .structure-panel {
   flex: 1 1 auto;
@@ -1163,8 +1176,6 @@ const saveStructureDisabled = computed(
   flex: 1 1 auto;
   min-height: 80px;
 }
-.knowledge-options { display: grid; gap: 8px; }
-.asset-summary { margin: 10px 0 0; color: var(--el-text-color-regular); }
 .job-progress { margin-top: 24px; }
 .job-progress-solo { margin-top: 0; }
 .job-progress-header {
