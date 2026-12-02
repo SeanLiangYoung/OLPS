@@ -11,41 +11,23 @@ import {
   searchKnowledgeOnService,
   type KnowledgeSearchHit,
 } from './knowledge-service-client.js'
+import { planKnowledgeQueries } from './jobs/plan-knowledge-queries.js'
 import { promoteKnowledgeAssetIds } from './promote-knowledge-assets.js'
-
-/** 基本信息提取用的检索词：联系方式、社媒、公司信息 */
-export const BASIC_INFO_SEARCH_QUERIES = [
-  'WhatsApp',
-  'WeChat',
-  '联系方式',
-  '联系电话',
-  '邮箱',
-  'Email',
-  'Mobile',
-  'phone',
-  'website',
-  'LinkedIn',
-  'Facebook',
-  'Instagram',
-  '地址',
-  '公司',
-  'sales@',
-  'info@',
-] as const
 
 const MAX_EXTRACT_DOCUMENTS = 30
 const MAX_DOCUMENT_CHARS = 8000
 const BINARY_PATH_PATTERN = /\.(png|jpe?g|gif|webp|svg|mp4|webm|pdf|zip)$/i
 
 export function rankWikiPathsFromSearchHits(
-  hits: Array<Pick<KnowledgeSearchHit, 'path'> & { query?: string }>,
+  hits: Array<Pick<KnowledgeSearchHit, 'path' | 'score'> & { query?: string }>,
 ): string[] {
   const scores = new Map<string, number>()
   for (const hit of hits) {
     const relativePath = hit.path.replace(/\\/g, '/')
     if (!relativePath.startsWith('wiki/') && !relativePath.startsWith('raw/sources/')) continue
     if (BINARY_PATH_PATTERN.test(relativePath)) continue
-    scores.set(relativePath, (scores.get(relativePath) ?? 0) + 1)
+    const hitScore = typeof hit.score === 'number' && Number.isFinite(hit.score) ? hit.score : 1
+    scores.set(relativePath, (scores.get(relativePath) ?? 0) + hitScore)
   }
   return [...scores.entries()]
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
@@ -335,16 +317,41 @@ async function loadOverviewDocument(
   }
 }
 
-async function searchBasicInfoHits(siteId: string): Promise<Array<KnowledgeSearchHit & { query: string }>> {
+/** 从当前基本信息快照推出待补缺口，供知识库检索规划使用 */
+export function basicInfoGaps(before: BasicInfoSnapshot): string[] {
+  const gaps: string[] = []
+  if (!before.siteName.trim() || before.siteName.trim() === 'New Site') gaps.push('网站名称 siteName')
+  if (!before.siteUrl.trim()) gaps.push('网站网址 siteUrl')
+  if (!before.company.name.trim()) gaps.push('公司名称')
+  if (!before.company.address.trim()) gaps.push('公司地址')
+  if (!before.company.phone.trim()) gaps.push('联系电话 phone')
+  if (!before.company.email.trim()) gaps.push('邮箱 email')
+  if (!before.socialLinks.length) gaps.push('社交媒体链接 LinkedIn Facebook Instagram')
+  if (!before.iconMediaId) gaps.push('品牌 logo')
+  if (!before.whatsappPhone.trim()) gaps.push('WhatsApp 电话')
+  if (!before.mapsAddress.trim()) gaps.push('地图地址')
+  if (!before.qrMedia.length) gaps.push('微信二维码 WeChat QR')
+  return gaps
+}
+
+async function searchBasicInfoHits(
+  siteId: string,
+  gaps: string[],
+): Promise<Array<KnowledgeSearchHit & { query: string }>> {
+  const planned = await planKnowledgeQueries({
+    requirements: '提取企业网站基本信息与联系方式',
+    gaps,
+  })
+  if (!planned.length) return []
+
   const settled = await Promise.all(
-    BASIC_INFO_SEARCH_QUERIES.map(async (query) => {
-      try {
-        const hits = await searchKnowledgeOnService(siteId, { query })
-        return hits.map((hit) => ({ ...hit, query }))
-      } catch (error) {
-        if (error instanceof KnowledgeImportProxyError && error.status === 503) throw error
-        return [] as Array<KnowledgeSearchHit & { query: string }>
-      }
+    planned.map(async (item) => {
+      const hits = await searchKnowledgeOnService(siteId, {
+        query: item.query,
+        ...(item.role ? { role: item.role } : {}),
+        ...(item.pathPrefix ? { pathPrefix: item.pathPrefix } : {}),
+      })
+      return hits.map((hit) => ({ ...hit, query: item.query }))
     }),
   )
   return settled.flat()
@@ -354,13 +361,14 @@ async function loadKnowledgeDocuments(
   context: ContentContext,
   siteId: string,
   knowledgeDocumentIds: string[] | undefined,
+  gaps: string[],
 ): Promise<Array<{ documentId: string; title: string; content: string; wikiPath?: string }>> {
   if (knowledgeDocumentIds?.length) {
     return loadDocumentsByIds(context, siteId, knowledgeDocumentIds)
   }
 
   const overview = await loadOverviewDocument(siteId)
-  const searchHits = await searchBasicInfoHits(siteId)
+  const searchHits = await searchBasicInfoHits(siteId, gaps)
   const rankedPaths = rankWikiPathsFromSearchHits(searchHits).slice(0, MAX_EXTRACT_DOCUMENTS)
   const searched = await loadDocumentsByWikiPaths(context, siteId, rankedPaths)
 
@@ -422,7 +430,8 @@ export async function extractBasicInfo(
   const siteId = await resolveSiteId(context)
   const loaded = await loadSettingsAndPlugins(context)
   const before = readBasicInfoSnapshot(loaded.settings, loaded.plugins, input.locale)
-  const documents = await loadKnowledgeDocuments(context, siteId, input.knowledgeDocumentIds)
+  const gaps = basicInfoGaps(before)
+  const documents = await loadKnowledgeDocuments(context, siteId, input.knowledgeDocumentIds, gaps)
   const roleAssets = await loadRoleAssets(context, siteId, ['logo', 'qr_code'])
   const logoAssets = roleAssets.filter((asset) => asset.role === 'logo')
   const qrAssets = roleAssets.filter((asset) => asset.role === 'qr_code')

@@ -42,7 +42,7 @@ function overlapScore(query: Set<string>, document: Set<string>): number {
 
 /**
  * 用节点 title + requirements 与知识库文档做词项重叠，取 topN。
- * 0 命中时返回全部 documents 的浅拷贝。
+ * 0 命中时返回空数组（禁止回退为全部文档）。
  */
 export function selectKnowledgeForNode(input: {
   documents: KnowledgeDocument[]
@@ -58,7 +58,7 @@ export function selectKnowledgeForNode(input: {
     score: overlapScore(queryTokens, tokenizeForOverlap(`${document.title}\n${document.content}`)),
   }))
   const hits = scored.filter((entry) => entry.score > 0)
-  if (hits.length === 0) return input.documents.slice()
+  if (hits.length === 0) return []
 
   // 同分时总览文档（公司 / overview / about）排前，便于在 topN 截断时优先保留
   hits.sort((left, right) => {

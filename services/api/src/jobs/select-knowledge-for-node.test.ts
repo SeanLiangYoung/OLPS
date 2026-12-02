@@ -45,7 +45,7 @@ describe('selectKnowledgeForNode', () => {
     expect(selected).toHaveLength(8)
   })
 
-  it('0 命中时返回全部 documents 浅拷贝', () => {
+  it('0 命中时返回空数组', () => {
     const documents = [
       doc('a', 'Alpha', 'unrelated content'),
       doc('b', 'Beta', 'also unrelated'),
@@ -55,8 +55,7 @@ describe('selectKnowledgeForNode', () => {
       title: 'ZZZ',
       requirements: 'QQQ',
     })
-    expect(selected).toEqual(documents)
-    expect(selected).not.toBe(documents)
+    expect(selected).toEqual([])
   })
 
   it('中文词项可命中', () => {

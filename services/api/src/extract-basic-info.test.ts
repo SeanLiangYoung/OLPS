@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BASIC_INFO_SEARCH_QUERIES,
+  basicInfoGaps,
   mergeExtractedBasicInfo,
   normalizeBasicInfoUrl,
   rankWikiPathsFromSearchHits,
@@ -99,24 +99,34 @@ describe('normalizeBasicInfoUrl', () => {
 })
 
 describe('rankWikiPathsFromSearchHits', () => {
-  it('按命中次数排序并忽略二进制素材路径', () => {
+  it('按命中分数累加排序并忽略二进制素材路径', () => {
     const ranked = rankWikiPathsFromSearchHits([
-      { path: 'wiki/sources/products/a/mlp150.md', query: 'WhatsApp' },
-      { path: 'wiki/sources/products/a/mlp150.md', query: '邮箱' },
-      { path: 'wiki/sources/products/b/other.md', query: '公司' },
-      { path: 'raw/sources/logo.png', query: 'logo' },
-      { path: 'wiki/assets-catalog.md', query: '公司' },
+      { path: 'wiki/sources/products/a/mlp150.md', query: 'WhatsApp', score: 10 },
+      { path: 'wiki/sources/products/a/mlp150.md', query: '邮箱', score: 5 },
+      { path: 'wiki/sources/products/b/other.md', query: '公司', score: 8 },
+      { path: 'raw/sources/logo.png', query: 'logo', score: 100 },
+      { path: 'wiki/assets-catalog.md', query: '公司', score: 3 },
     ])
     expect(ranked[0]).toBe('wiki/sources/products/a/mlp150.md')
     expect(ranked).toContain('wiki/sources/products/b/other.md')
     expect(ranked).toContain('wiki/assets-catalog.md')
     expect(ranked.some((path) => path.endsWith('.png'))).toBe(false)
   })
+})
 
-  it('检索词列表覆盖联系方式与社媒关键词', () => {
-    expect(BASIC_INFO_SEARCH_QUERIES).toEqual(
-      expect.arrayContaining(['WhatsApp', 'WeChat', '联系方式', '邮箱', 'LinkedIn']),
+describe('basicInfoGaps', () => {
+  it('列出快照中尚未填写的基本信息缺口', () => {
+    const gaps = basicInfoGaps(sampleBefore())
+    expect(gaps).toEqual(
+      expect.arrayContaining([
+        '网站网址 siteUrl',
+        '公司名称',
+        '联系电话 phone',
+        '社交媒体链接 LinkedIn Facebook Instagram',
+        'WhatsApp 电话',
+      ]),
     )
+    expect(gaps.some((gap) => gap.includes('邮箱'))).toBe(false)
   })
 })
 
