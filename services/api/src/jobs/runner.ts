@@ -19,13 +19,16 @@ import {
 } from './propose-site-structure.js'
 import { shellContentFromNode } from './shell-content.js'
 import { normalizeSpecialPageSlug } from './normalize-special-page-slug.js'
+import { ensureLocaleSchemaVersion } from './ensure-locale-schema-version.js'
 import { shapeExamplesForFields } from './field-shape-examples.js'
 import { finalizeGeneratedBlockProps,shouldRetryBlockValidation } from './generate-block.js'
 import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
 import {
   BLOCK_GENERATION_SHAPE_REMINDER,
+  LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
   buildBlockPromptContext,
   buildGenerationLinkTargets,
+  buildLocaleShellPromptContext,
   buildOutlinePromptContext,
   pageRoleFromContent,
   type BlockPromptField,
@@ -311,8 +314,38 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         const content=structuredClone(target.content)
         normalizeSpecialPageSlug(content)
         if(target.revision===null){
-          const output=await completeJson({system,user:JSON.stringify({...prompt,node:target.node,content,output:'{locale:完整语言文件，包含locale、适用于URL的英文slug（collection没有slug）、title、summary、cover、seo、blocks空数组、sourceHash:null、updatedAt；item还需要fields。pageRole 为 home 或 not-found 时 slug 必须为空字符串，其余页面与条目的 slug 不得为空。保持content.meta对象所有固定字段。}'})})
-          content.locale=z.object({locale:z.record(z.string(),z.unknown())}).strict().parse(output).locale
+          if(!target.node)throw new ContentError('VALIDATION_FAILED',{field:'node'})
+          const localeShellSchema=z.object({locale:z.record(z.string(),z.unknown())}).strict()
+          const localePrompt=buildLocaleShellPromptContext({
+            locale:input.locale,
+            pageRole:pageRoleFromContent(content),
+            node:{
+              nodeId:target.node.nodeId,
+              ref:target.node.ref,
+              title:target.node.title,
+              requirements:target.node.requirements,
+              ...(target.node.collectionId?{collectionId:target.node.collectionId}:{}),
+            },
+            knowledge:snapshot.knowledge,
+            shellLocale:content.locale,
+          })
+          let localeResult=localeShellSchema.safeParse(await completeJson({system,user:JSON.stringify(localePrompt)}))
+          if(!localeResult.success){
+            localeResult=localeShellSchema.safeParse(await completeJson({system,user:JSON.stringify({
+              ...localePrompt,
+              previousErrors:localeResult.error.issues,
+              reminder:LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
+            })}))
+            if(!localeResult.success){
+              throw new ContentError('VALIDATION_FAILED',{
+                field:'locale',
+                issues:localeResult.error.issues,
+                error:'新建内容语言文件格式无效',
+              })
+            }
+          }
+          content.locale=localeResult.data.locale
+          ensureLocaleSchemaVersion(content.locale)
           if(content.locale.locale!==input.locale)throw new ContentError('VALIDATION_FAILED',{field:'locale'})
           content.locale.blocks=[]
           normalizeSpecialPageSlug(content)
@@ -348,6 +381,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         }else if(job.type==='translate_node'||job.type==='translate_site'){
           const output=await completeJson({system,user:JSON.stringify({...prompt,content,targetLocale:input.targetLocale,output:'{locale:完整目标语言文件，保持区块id/type/children结构与所有媒体ID和站内引用}'})})
           const localized=z.object({locale:z.record(z.string(),z.unknown())}).strict().parse(output).locale
+          ensureLocaleSchemaVersion(localized)
           if(localized.locale!==input.targetLocale)throw new ContentError('VALIDATION_FAILED')
           const identity=(blocks:BlockNode[]):unknown=>blocks.map(block=>({id:block.id,type:block.type,children:identity(block.children)}))
           if(canonical(identity(content.locale.blocks as BlockNode[]))!==canonical(identity(localized.blocks as BlockNode[])))throw new ContentError('VALIDATION_FAILED',{field:'blocks'})

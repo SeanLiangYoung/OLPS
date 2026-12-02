@@ -56,6 +56,13 @@ export const BLOCK_GENERATION_OUTPUT =
 export const BLOCK_GENERATION_SHAPE_REMINDER =
   '上一次输出不是 {props, children} 形状。本次顶层只能包含 props 与 children，禁止返回 ref、meta、locale。'
 
+/** 新建空壳：只返回 locale 语言文件，禁止回传 ManagedContent 的 ref/meta */
+export const LOCALE_SHELL_GENERATION_OUTPUT =
+  '顶层只能是 {locale:...}。locale 含 schemaVersion:1、locale、适用于 URL 的英文 slug（collection 没有 slug）、title、summary、cover、seo、blocks 空数组、sourceHash:null、updatedAt；item 还需要 fields。pageRole 为 home 或 not-found 时 slug 必须为空字符串，其余页面与条目的 slug 不得为空。禁止返回 ref、meta 或整页内容对象。'
+
+export const LOCALE_SHELL_GENERATION_SHAPE_REMINDER =
+  '上一次输出不是 {locale:...} 形状。本次顶层只能包含 locale，禁止返回 ref、meta。'
+
 function fieldsNeedLink(fields: Array<{ type: string }>): boolean {
   return fields.some((field) => field.type === 'link')
 }
@@ -117,6 +124,30 @@ export function buildBlockPromptContext(input: {
   if (fieldsNeedLink(input.fields)) context.linkTargets = input.linkTargets
   if (input.existingProps) context.existingProps = input.existingProps
   return context
+}
+
+/** 组装新建内容 locale 空壳调用的精简上下文（不含 ref/meta 外壳） */
+export function buildLocaleShellPromptContext(input: {
+  locale: string
+  pageRole: string | null
+  node: {
+    nodeId: string
+    ref: string
+    title: string
+    requirements: string
+    collectionId?: string
+  }
+  knowledge: GenerationKnowledgeDocument[]
+  shellLocale: Record<string, unknown>
+}): Record<string, unknown> {
+  return {
+    locale: input.locale,
+    pageRole: input.pageRole,
+    node: input.node,
+    knowledge: input.knowledge,
+    shellLocale: input.shellLocale,
+    output: LOCALE_SHELL_GENERATION_OUTPUT,
+  }
 }
 
 /** 从站点模型收集当前 locale 下可供 internal link 引用的目标 */

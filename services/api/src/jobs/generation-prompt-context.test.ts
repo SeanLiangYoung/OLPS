@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   BLOCK_GENERATION_OUTPUT,
+  LOCALE_SHELL_GENERATION_OUTPUT,
+  LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
   OUTLINE_GENERATION_OUTPUT,
   buildBlockPromptContext,
+  buildLocaleShellPromptContext,
   buildOutlinePromptContext,
   type GenerationLinkTarget,
   type GenerationKnowledgeAsset,
@@ -218,5 +221,62 @@ describe('buildBlockPromptContext', () => {
       existingProps: { heading: 'Old heading' },
     })
     expect(context.existingProps).toEqual({ heading: 'Old heading' })
+  })
+})
+
+describe('buildLocaleShellPromptContext', () => {
+  it('只保留 locale 空壳所需字段，禁止顶层 ref/meta，output 明确禁止回传外壳', () => {
+    const shellLocale = {
+      schemaVersion: 1,
+      locale: 'en',
+      slug: 'about',
+      title: 'About',
+      summary: '',
+      cover: null,
+      seo: { title: 'About', description: '', ogImage: null },
+      blocks: [],
+      sourceHash: null,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const context = buildLocaleShellPromptContext({
+      locale: 'en',
+      pageRole: null,
+      node: {
+        nodeId: '10e745f4-4ea1-4291-af03-14df31b9201d',
+        ref: 'page',
+        title: 'About',
+        requirements: 'Company profile',
+      },
+      knowledge,
+      shellLocale,
+    })
+
+    expect(context).toEqual({
+      locale: 'en',
+      pageRole: null,
+      node: {
+        nodeId: '10e745f4-4ea1-4291-af03-14df31b9201d',
+        ref: 'page',
+        title: 'About',
+        requirements: 'Company profile',
+      },
+      knowledge,
+      shellLocale,
+      output: LOCALE_SHELL_GENERATION_OUTPUT,
+    })
+    expect(context).not.toHaveProperty('content')
+    expect(context).not.toHaveProperty('meta')
+    expect(context).not.toHaveProperty('ref')
+    expect(context).not.toHaveProperty('plugins')
+    expect(context).not.toHaveProperty('connectors')
+    expect(context).not.toHaveProperty('request')
+    expect(LOCALE_SHELL_GENERATION_OUTPUT).toMatch(/locale/)
+    expect(LOCALE_SHELL_GENERATION_OUTPUT).toMatch(/schemaVersion:1/)
+    expect(LOCALE_SHELL_GENERATION_OUTPUT).toMatch(/禁止/)
+    expect(LOCALE_SHELL_GENERATION_OUTPUT).toMatch(/ref/)
+    expect(LOCALE_SHELL_GENERATION_OUTPUT).toMatch(/meta/)
+    expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/locale/)
+    expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/ref/)
+    expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/meta/)
   })
 })
