@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   filterSelectedGenerationNodes,
   generationLabels,
+  slugFromPageTitle,
   structureOperations,
   type GenerationNode,
 } from './cms-generation'
@@ -18,9 +19,25 @@ function node(
 }
 
 describe('generationLabels 与 structureOperations', () => {
-  it('score_nodes 标签为重新评分所选内容，并属于结构操作', () => {
-    expect(generationLabels.score_nodes).toBe('重新评分所选内容')
+  it('score_nodes 标签为生成评分报告，并属于结构操作', () => {
+    expect(generationLabels.score_nodes).toBe('生成评分报告')
     expect(structureOperations.has('score_nodes')).toBe(true)
+  })
+
+  it('generate_node 标签为创建新页面', () => {
+    expect(generationLabels.generate_node).toBe('创建新页面')
+  })
+})
+
+describe('slugFromPageTitle', () => {
+  it('英文标题转为路径段', () => {
+    expect(slugFromPageTitle('About Us', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')).toBe('about-us')
+  })
+
+  it('非拉丁标题使用 nodeId 占位', () => {
+    expect(slugFromPageTitle('解决方案', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')).toBe(
+      'content-aaaaaaaabbbb',
+    )
   })
 })
 

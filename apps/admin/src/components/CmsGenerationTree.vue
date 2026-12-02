@@ -6,13 +6,18 @@ export type GenerationTreeScoreSummary = {
   urgency?: string | null
   status?: string
   score?: number | null
-  /** 本轮 generate_nodes 失败，迫切程度强制红点 */
+  /** 评分失败或本轮任务失败原因 */
+  error?: string | null
+  /** 本轮任务失败，迫切程度强制红点 */
   generationFailed?: boolean
 }
 
 const props = defineProps<{
   nodes: GenerationNode[]
+  loading?: boolean
   disabled?: boolean
+  /** 只读：展示文本，不展示操作列（评分报告勾选场景） */
+  readonly?: boolean
   collections?: Array<{ id: string; title: string }>
   scores?: Record<string, GenerationTreeScoreSummary>
 }>()
@@ -20,6 +25,18 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectionChange: [nodeIds: string[]]
 }>()
+
+const refLabels: Record<GenerationNode['ref'], string> = {
+  page: '页面',
+  collection: '内容列表',
+  group: '内容分组',
+  item: '内容条目',
+}
+
+function collectionTitle(collectionId: string | undefined): string {
+  if (!collectionId) return '—'
+  return props.collections?.find((item) => item.id === collectionId)?.title || collectionId
+}
 
 function addChild(node: GenerationNode): void {
   node.children ??= []
@@ -60,8 +77,12 @@ function isScorePending(summary: GenerationTreeScoreSummary | undefined): boolea
   return summary?.status === 'queued' || summary?.status === 'running'
 }
 
+function scoreFailed(summary: GenerationTreeScoreSummary | undefined): boolean {
+  return summary?.generationFailed === true || summary?.status === 'failed'
+}
+
 function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): string {
-  if (summary?.generationFailed) return urgencyDotColor('critical')
+  if (scoreFailed(summary)) return urgencyDotColor('critical')
   if (isScorePending(summary)) return urgencyDotColor(null)
   const urgency = summary?.urgency
   if (
@@ -75,15 +96,25 @@ function urgencyColorFor(summary: GenerationTreeScoreSummary | undefined): strin
   return urgencyDotColor(null)
 }
 
-function urgencyTitle(summary: GenerationTreeScoreSummary | undefined): string {
+function failureLabel(summary: GenerationTreeScoreSummary | undefined): string {
+  const detail = typeof summary?.error === 'string' ? summary.error.trim() : ''
+  if (detail) return detail
   if (summary?.generationFailed) return '生成失败'
+  if (summary?.status === 'failed') return '评分失败'
+  return ''
+}
+
+function urgencyTitle(summary: GenerationTreeScoreSummary | undefined): string {
+  const failure = failureLabel(summary)
+  if (failure) return failure
   if (isScorePending(summary)) return summary?.status ?? '评分进行中'
   if (summary?.urgency) return `迫切程度 ${summary.urgency}`
   return summary?.status ?? '无评分报告'
 }
 
 function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): string {
-  if (summary?.generationFailed) return '生成失败'
+  const failure = failureLabel(summary)
+  if (failure) return failure
   if (isScorePending(summary)) return '评分进行中'
   if (summary?.urgency) return `迫切程度 ${summary.urgency}`
   return '无评分报告'
@@ -92,6 +123,7 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
 <template>
   <div class="generation-tree">
     <el-table
+      v-loading="loading"
       :data="nodes"
       row-key="nodeId"
       default-expand-all
@@ -110,7 +142,8 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
       />
       <el-table-column label="内容名称" width="180">
         <template #default="{ row }">
-          <el-input v-model="row.title" class="title-input" :disabled="disabled" />
+          <span v-if="readonly" class="title-text">{{ row.title || '—' }}</span>
+          <el-input v-else v-model="row.title" class="title-input" :disabled="disabled" />
         </template>
       </el-table-column>
       <el-table-column label="迫切程度" width="96" align="center">
@@ -130,7 +163,8 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
       </el-table-column>
       <el-table-column label="内容类型" width="150">
         <template #default="{ row }">
-          <el-select v-model="row.ref" :disabled="disabled" style="width: 100%">
+          <span v-if="readonly">{{ refLabels[row.ref as GenerationNode['ref']] ?? row.ref }}</span>
+          <el-select v-else v-model="row.ref" :disabled="disabled" style="width: 100%">
             <el-option value="page" label="页面" />
             <el-option value="collection" label="内容列表" />
             <el-option value="group" label="内容分组" />
@@ -140,29 +174,38 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
       </el-table-column>
       <el-table-column label="所属内容列表" width="180">
         <template #default="{ row }">
-          <el-select
-            v-if="row.ref === 'group' || row.ref === 'item'"
-            v-model="row.collectionId"
-            :disabled="disabled"
-            style="width: 100%"
-          >
-            <el-option value="" label="请选择" />
-            <el-option
-              v-for="collection in collections"
-              :key="collection.id"
-              :value="collection.id"
-              :label="collection.title"
-            />
-          </el-select>
-          <span v-else class="cell-empty">—</span>
+          <template v-if="readonly">
+            <span v-if="row.ref === 'group' || row.ref === 'item'">{{
+              collectionTitle(row.collectionId)
+            }}</span>
+            <span v-else class="cell-empty">—</span>
+          </template>
+          <template v-else>
+            <el-select
+              v-if="row.ref === 'group' || row.ref === 'item'"
+              v-model="row.collectionId"
+              :disabled="disabled"
+              style="width: 100%"
+            >
+              <el-option value="" label="请选择" />
+              <el-option
+                v-for="collection in collections"
+                :key="collection.id"
+                :value="collection.id"
+                :label="collection.title"
+              />
+            </el-select>
+            <span v-else class="cell-empty">—</span>
+          </template>
         </template>
       </el-table-column>
       <el-table-column label="内容要求" min-width="280">
         <template #default="{ row }">
-          <el-input v-model="row.requirements" type="textarea" :rows="3" :disabled="disabled" />
+          <p v-if="readonly" class="requirements-text">{{ row.requirements || '—' }}</p>
+          <el-input v-else v-model="row.requirements" type="textarea" :rows="3" :disabled="disabled" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column v-if="!readonly" label="操作" width="200" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button link type="primary" :disabled="disabled" @click="addChild(row)">添加下级</el-button>
@@ -198,6 +241,18 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
   flex: 1 1 auto;
   min-width: 0;
   max-width: 140px;
+}
+.title-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.requirements-text {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  word-break: break-word;
 }
 .row-actions {
   display: flex;

@@ -23,8 +23,8 @@ test('真实模型生成、修改、翻译和发布内容全部成功',async({pa
   }
   const marker=`Model generated heading ${Date.now()}`
   await page.getByRole('combobox',{name:'处理内容',exact:true}).selectOption('generate_node')
-  await page.getByLabel('新内容名称',{exact:true}).fill('Manufacturing capabilities')
-  await page.getByLabel('你的要求',{exact:true}).fill(`生成英文企业能力介绍页面。使用core/heading区块显示准确文字 ${marker}，介绍工业泵生产流程。保留系统设置，生成可发布内容。`)
+  await page.getByLabel('新页面名称',{exact:true}).fill('Manufacturing capabilities')
+  await page.getByLabel('需要展示的内容',{exact:true}).fill(`生成英文企业能力介绍页面。使用core/heading区块显示准确文字 ${marker}，介绍工业泵生产流程。保留系统设置，生成可发布内容。`)
   const generated=await execute('generate_node'),pageId=generated.nodeIds?.[0];expect(pageId).toBeTruthy()
   const get=async(locale='en')=>{const response=await request.get(`${apiBase}/api/drafts/${site.draftId}/content/page/${pageId}?locale=${locale}`,{headers:site.identity.headers});expect(response.ok(),await response.text()).toBe(true);return await response.json() as {content:{meta:Record<string,unknown>;locale:{title:string;slug:string;blocks:unknown[];sourceHash:string|null}};revision:string}}
   const original=await get();expect(JSON.stringify(original.content.locale.blocks)).toContain(marker)

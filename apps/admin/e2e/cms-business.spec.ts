@@ -26,8 +26,12 @@ test('十种AI处理可以真实提交并显示服务端终态',async({page,requ
   const operations=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','translate_strings','generate_seo']
   for(const operation of operations){
     await page.getByRole('combobox',{name:'处理内容',exact:true}).selectOption(operation)
-    if(operation==='generate_node')await page.getByLabel('新内容名称',{exact:true}).fill('产品说明')
-    if(operation!=='propose_site_structure'&&operation!=='generate_nodes')await page.getByLabel('你的要求',{exact:true}).fill('根据网站现有内容提供清楚、准确的说明。')
+    if(operation==='generate_node'){
+      await page.getByLabel('新页面名称',{exact:true}).fill('产品说明')
+      await page.getByLabel('需要展示的内容',{exact:true}).fill('根据网站现有内容提供清楚、准确的说明。')
+    }else if(operation!=='propose_site_structure'&&operation!=='generate_nodes'&&operation!=='score_nodes'){
+      await page.getByLabel('你的要求',{exact:true}).fill('根据网站现有内容提供清楚、准确的说明。')
+    }
     const submitted=page.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname===`/api/jobs/${operation}`)
     await page.getByRole('button',{name:'开始处理',exact:true}).click()
     const response=await submitted

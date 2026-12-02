@@ -7,6 +7,7 @@ import { contentLocale } from '../cms-state'
 import {
   filterSelectedGenerationNodes,
   generationLabels,
+  slugFromPageTitle,
   structureOperations,
   type GenerationNode,
   type GenerationType,
@@ -64,6 +65,7 @@ type ContentScoreItem = GenerationTreeScoreSummary & {
 const operation = ref<GenerationType>('extract_basic_info')
 const instruction = ref('')
 const title = ref('')
+const createPageNodeId = ref(crypto.randomUUID())
 const targetLocale = ref('zh-CN')
 const scope = ref<'all' | 'outdated'>('all')
 const contents = ref<Content[]>([])
@@ -85,19 +87,32 @@ const selectedNodeIds = ref<string[]>([])
 const jobProgressState = ref<JobProgressCounts>(emptyJobProgress())
 /** 关闭进度卡片后仍保留，供结构表红点；下次开始生成时清空 */
 const stickyFailedNodeIds = ref<string[]>([])
-const treeScores = computed(() =>
-  mergeGenerationFailuresIntoScores(
-    contentScores.value,
-    jobProgressState.value.failedNodeIds.length
-      ? jobProgressState.value.failedNodeIds
-      : stickyFailedNodeIds.value,
-  ),
+const stickyFailedNodeErrors = ref<Record<string, string>>({})
+const treeScores = computed(() => {
+  const activeIds = jobProgressState.value.failedNodeIds
+  const ids = activeIds.length ? activeIds : stickyFailedNodeIds.value
+  const errors = activeIds.length
+    ? jobProgressState.value.failedNodeErrors
+    : stickyFailedNodeErrors.value
+  return mergeGenerationFailuresIntoScores(contentScores.value, ids, errors)
+})
+const createPageSlug = computed(() => {
+  const name = title.value.trim()
+  if (!name) return ''
+  return slugFromPageTitle(name, createPageNodeId.value)
+})
+const createPageLink = computed(() =>
+  createPageSlug.value ? `/${createPageSlug.value}/` : '',
+)
+const createPageReady = computed(
+  () => title.value.trim().length > 0 && instruction.value.trim().length > 0,
 )
 const basicBefore = ref<BasicInfoSnapshot | null>(null)
 const basicAfter = ref<BasicInfoSnapshot | null>(null)
 const basicRevisions = ref<BasicInfoRevisions | null>(null)
 const applyingBasic = ref(false)
 const savingStructure = ref(false)
+const structureLoading = ref(false)
 const jobDismissed = ref(false)
 let controller: AbortController | undefined
 let generation = 0
@@ -124,32 +139,51 @@ const extractingBasic = computed(() => operation.value === 'extract_basic_info')
 const proposingStructure = computed(() => operation.value === 'propose_site_structure')
 const generatingNodes = computed(() => operation.value === 'generate_nodes')
 const scoringNodes = computed(() => operation.value === 'score_nodes')
+const creatingPage = computed(() => operation.value === 'generate_node')
 const hideGenerationForm = computed(() => generatingNodes.value || scoringNodes.value)
 const showKnowledgePicker = computed(
   () =>
     !extractingBasic.value &&
     !proposingStructure.value &&
     !generatingNodes.value &&
-    !scoringNodes.value,
+    !scoringNodes.value &&
+    !creatingPage.value,
 )
 const showInstruction = computed(
   () =>
     !extractingBasic.value &&
     !proposingStructure.value &&
     !generatingNodes.value &&
-    !scoringNodes.value,
+    !scoringNodes.value &&
+    !creatingPage.value,
 )
-const showJobProgress = computed(() => !!job.value && !jobDismissed.value)
+/** 只展示与当前处理内容一致的任务进度，避免切换操作后仍显示评分报告等旧进度 */
+const showJobProgress = computed(
+  () => !!job.value && !jobDismissed.value && job.value.type === operation.value,
+)
 const jobClosable = computed(
   () => !!job.value && ['completed', 'failed'].includes(job.value.status),
 )
 const showStructure = computed(() => structureOperations.has(operation.value))
-/** 生成所选内容进行中：整页只保留进度条 */
-const nodesGenerationFocus = computed(
+/** 批量生成或评分报告进行中：整页只保留进度条 */
+const batchGenerationFocus = computed(
   () =>
-    generatingNodes.value &&
+    (generatingNodes.value || scoringNodes.value) &&
     (sending.value ||
-      (!!job.value && !jobDismissed.value && !['completed', 'failed'].includes(job.value.status))),
+      (!!job.value &&
+        job.value.type === operation.value &&
+        !jobDismissed.value &&
+        !['completed', 'failed'].includes(job.value.status))),
+)
+/** 创建新页面：开始后表单换成进度条，直到关闭进度 */
+const createPageFocus = computed(
+  () =>
+    creatingPage.value &&
+    (sending.value ||
+      (!!job.value && job.value.type === 'generate_node' && !jobDismissed.value)),
+)
+const nodesGenerationFocus = computed(
+  () => batchGenerationFocus.value || createPageFocus.value,
 )
 const active = computed(
   () =>
@@ -166,6 +200,7 @@ const startDisabled = computed(
   () =>
     !selectedDraftIdState.value ||
     (active.value && !sending.value) ||
+    (creatingPage.value && !createPageReady.value) ||
     (operation.value === 'generate_nodes' && !nodes.value.length) ||
     (operation.value === 'score_nodes' &&
       (!nodes.value.length || selectedNodeIds.value.length === 0)),
@@ -192,10 +227,23 @@ const blockLabels: Record<string, string> = {
 }
 
 function businessError(value: unknown): string {
-  if (typeof value === 'object' && value && 'error' in value) return String(value.error)
+  if (typeof value === 'object' && value) {
+    const record = value as Record<string, unknown>
+    if (typeof record.error === 'string' && record.error.trim() && record.error !== 'VALIDATION_FAILED') {
+      return record.error
+    }
+    if (record.details && typeof record.details === 'object' && record.details) {
+      const details = record.details as Record<string, unknown>
+      if (typeof details.error === 'string' && details.error.trim()) return details.error
+    }
+    if (typeof record.error === 'string' && record.error.trim()) return record.error
+  }
   if (typeof value === 'string') {
     try {
-      const parsed = JSON.parse(value) as { error?: unknown }
+      const parsed = JSON.parse(value) as { error?: unknown; details?: { error?: unknown } }
+      if (typeof parsed.details?.error === 'string' && parsed.details.error.trim()) {
+        return parsed.details.error
+      }
       if (parsed.error) return String(parsed.error)
     } catch (cause) {
       if (!(cause instanceof SyntaxError)) throw cause
@@ -246,6 +294,7 @@ async function loadContentScores(
       urgency: item.urgency,
       status: item.status,
       score: item.score,
+      error: item.error ?? null,
     }
   }
   contentScores.value = next
@@ -266,8 +315,10 @@ async function load() {
     documents.value = []
     contentScores.value = {}
     clearBasicResult()
+    structureLoading.value = false
     return
   }
+  structureLoading.value = true
   try {
     const base = `/api/drafts/${encodeURIComponent(selectedDraftIdState.value)}`
     const locale = encodeURIComponent(contentLocale.value)
@@ -328,6 +379,8 @@ async function load() {
     await loadContentScores(selectedDraftIdState.value, contentLocale.value, current)
   } catch (cause) {
     if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    if (current === generation) structureLoading.value = false
   }
 }
 
@@ -354,6 +407,9 @@ watch(operation, () => {
     connection.value = ''
   } else {
     clearBasicResult()
+  }
+  if (creatingPage.value) {
+    createPageNodeId.value = crypto.randomUUID()
   }
 })
 onUnmounted(() => {
@@ -391,8 +447,12 @@ async function monitor(jobId: string, current: number) {
     currentNodeId: saved.currentNodeId,
     lastFailureSummary: saved.lastFailureSummary,
     failedNodeIds: saved.failedNodeIds,
+    failedNodeErrors: { ...saved.failedNodeErrors },
   }
-  if (saved.failedNodeIds.length) stickyFailedNodeIds.value = [...saved.failedNodeIds]
+  if (saved.failedNodeIds.length) {
+    stickyFailedNodeIds.value = [...saved.failedNodeIds]
+    stickyFailedNodeErrors.value = { ...saved.failedNodeErrors }
+  }
   while (!abort.signal.aborted && current === generation) {
     try {
       const response = await fetch(`/api/jobs/${jobId}/events`, {
@@ -433,6 +493,7 @@ async function monitor(jobId: string, current: number) {
             failureText: (payload) => failureTextFromPayload(payload, businessError),
           })
           stickyFailedNodeIds.value = [...jobProgressState.value.failedNodeIds]
+          stickyFailedNodeErrors.value = { ...jobProgressState.value.failedNodeErrors }
           if (event.type === 'job_failed') {
             error.value = businessError(event.payload)
           }
@@ -501,14 +562,20 @@ async function monitor(jobId: string, current: number) {
   }
 }
 
-function newNode(): GenerationNode {
+function newNode(nodeId = crypto.randomUUID()): GenerationNode {
   return {
-    nodeId: crypto.randomUUID(),
+    nodeId,
     ref: 'page',
-    title: title.value || '新页面',
-    requirements: instruction.value,
+    title: title.value.trim() || '新页面',
+    requirements: instruction.value.trim(),
     children: [],
   }
+}
+
+function resetCreatePageForm(): void {
+  title.value = ''
+  instruction.value = ''
+  createPageNodeId.value = crypto.randomUUID()
 }
 
 async function startExtractBasicInfo(): Promise<void> {
@@ -574,6 +641,7 @@ async function start() {
     return
   }
   if (active.value || !selectedDraftIdState.value) return
+  if (creatingPage.value && !createPageReady.value) return
   if (scoringNodes.value && selectedNodeIds.value.length === 0) return
   const selectedNodes =
     operation.value === 'generate_nodes' || operation.value === 'score_nodes'
@@ -589,7 +657,10 @@ async function start() {
       ? countGenerationNodes(selectedNodes)
       : 0
   jobProgressState.value = emptyJobProgress(requestNodeTotal)
-  if (generatingNodes.value || scoringNodes.value) stickyFailedNodeIds.value = []
+  if (generatingNodes.value || scoringNodes.value) {
+    stickyFailedNodeIds.value = []
+    stickyFailedNodeErrors.value = {}
+  }
   try {
     const request: Record<string, unknown> = {
       draftId: selectedDraftIdState.value,
@@ -597,9 +668,9 @@ async function start() {
       instruction:
         proposingStructure.value || generatingNodes.value || scoringNodes.value
           ? ''
-          : instruction.value,
+          : instruction.value.trim(),
       knowledgeDocumentIds:
-        proposingStructure.value || generatingNodes.value
+        proposingStructure.value || generatingNodes.value || creatingPage.value
           ? documents.value.map((document) => document.documentId)
           : scoringNodes.value
             ? []
@@ -614,7 +685,7 @@ async function start() {
       request.targetLocale = targetLocale.value
       request.scope = scope.value
     }
-    if (operation.value === 'generate_node') request.node = newNode()
+    if (creatingPage.value) request.node = newNode(createPageNodeId.value)
     if (operation.value === 'generate_nodes' || operation.value === 'score_nodes') {
       request.nodes = selectedNodes
     }
@@ -669,6 +740,8 @@ const showNodeProgressDetails = computed(
 
 function dismissJob(): void {
   if (!job.value || !jobClosable.value) return
+  const finishedCreatePage =
+    job.value.type === 'generate_node' && job.value.status === 'completed'
   if (selectedDraftIdState.value) {
     localStorage.removeItem(`olps_generation_${selectedDraftIdState.value}`)
     localStorage.removeItem(`olps_generation_progress_${job.value.jobId}`)
@@ -677,6 +750,7 @@ function dismissJob(): void {
   jobDismissed.value = true
   connection.value = ''
   jobProgressState.value = emptyJobProgress()
+  if (finishedCreatePage) resetCreatePageForm()
 }
 
 function onStructureSelectionChange(nodeIds: string[]): void {
@@ -730,6 +804,7 @@ const pageLayoutClass = computed(() =>
 )
 const structureActionDisabled = computed(
   () =>
+    structureLoading.value ||
     !selectedDraftIdState.value ||
     !nodes.value.length ||
     (active.value && !(sending.value && operation.value === 'generate_nodes') && !savingStructure.value),
@@ -739,6 +814,7 @@ const generateSelectedDisabled = computed(
 )
 const saveStructureDisabled = computed(
   () =>
+    structureLoading.value ||
     !selectedDraftIdState.value ||
     !nodes.value.length ||
     (active.value && !savingStructure.value),
@@ -809,10 +885,28 @@ const saveStructureDisabled = computed(
   <el-card v-else-if="nodesGenerationFocus" class="panel-card" shadow="never">
     <section aria-label="内容生成进度" class="job-progress job-progress-solo">
       <div class="job-progress-header">
-        <h2>生成所选内容</h2>
+        <h2>{{ generationLabels[operation] }}</h2>
+        <el-button
+          v-if="jobClosable"
+          class="job-close"
+          text
+          aria-label="关闭进度"
+          @click="dismissJob"
+        >×</el-button>
       </div>
-      <p role="status">{{ job ? jobStatusText : '正在生成内容…' }}</p>
-      <el-progress :percentage="job ? jobProgress : 5" />
+      <p role="status">{{
+        job
+          ? jobStatusText
+          : scoringNodes
+            ? '正在生成评分报告…'
+            : creatingPage
+              ? '正在创建新页面…'
+              : '正在生成内容…'
+      }}</p>
+      <el-progress
+        :percentage="job ? jobProgress : 5"
+        :status="job?.status === 'failed' ? 'exception' : job?.status === 'completed' ? 'success' : undefined"
+      />
       <p v-if="connection">{{ connection }}</p>
       <p v-if="currentNodeLabel">当前节点：{{ currentNodeLabel }}</p>
       <p v-if="showNodeProgressDetails">
@@ -821,6 +915,9 @@ const saveStructureDisabled = computed(
       </p>
       <p v-if="jobProgressState.areas">已完成 {{ jobProgressState.areas }} 个内容区域。</p>
       <p v-if="jobProgressState.lastFailureSummary">最近失败：{{ jobProgressState.lastFailureSummary }}</p>
+      <p v-if="job?.status === 'completed' && job.result?.nodeIds?.length">
+        已处理 {{ job.result.nodeIds.length }} 项内容。
+      </p>
     </section>
   </el-card>
 
@@ -852,10 +949,27 @@ const saveStructureDisabled = computed(
               />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="operation === 'generate_node'" label="新内容名称" required>
-            <el-input v-model="title" />
-          </el-form-item>
-          <el-form-item v-if="showInstruction" label="你的要求">
+          <template v-if="creatingPage">
+            <el-form-item label="新页面名称" required>
+              <el-input v-model="title" placeholder="例如：产品介绍" />
+            </el-form-item>
+            <el-form-item label="页面链接">
+              <el-input
+                :model-value="createPageLink"
+                readonly
+                placeholder="填写名称后自动生成"
+              />
+            </el-form-item>
+            <el-form-item label="需要展示的内容" required>
+              <el-input
+                v-model="instruction"
+                type="textarea"
+                :rows="5"
+                placeholder="说明这个页面需要展示什么内容、面向哪些读者"
+              />
+            </el-form-item>
+          </template>
+          <el-form-item v-else-if="showInstruction" label="你的要求">
             <el-input
               v-model="instruction"
               type="textarea"
@@ -926,8 +1040,8 @@ const saveStructureDisabled = computed(
     <el-card v-if="showStructure" class="panel-card structure-panel" shadow="never">
       <div class="structure-header">
         <h2>网站内容结构</h2>
-        <div class="structure-actions">
-          <el-button :disabled="active" @click="nodes.push(newNode())">添加内容</el-button>
+        <div v-if="!scoringNodes" class="structure-actions">
+          <el-button :disabled="active || structureLoading" @click="nodes.push(newNode())">添加内容</el-button>
           <el-button
             :loading="savingStructure"
             :disabled="saveStructureDisabled"
@@ -944,7 +1058,9 @@ const saveStructureDisabled = computed(
       <div class="structure-table-wrap">
         <CmsGenerationTree
           :nodes="nodes"
-          :disabled="active"
+          :loading="structureLoading"
+          :disabled="active || structureLoading"
+          :readonly="scoringNodes"
           :scores="treeScores"
           :collections="[
             ...collections,
