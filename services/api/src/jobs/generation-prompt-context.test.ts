@@ -4,9 +4,12 @@ import {
   LOCALE_SHELL_GENERATION_OUTPUT,
   LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
   OUTLINE_GENERATION_OUTPUT,
+  TRANSLATE_LOCALE_OUTPUT,
+  TRANSLATE_LOCALE_SHAPE_REMINDER,
   buildBlockPromptContext,
   buildLocaleShellPromptContext,
   buildOutlinePromptContext,
+  buildTranslatePromptContext,
   type GenerationLinkTarget,
   type GenerationKnowledgeAsset,
   type GenerationKnowledgeDocument,
@@ -278,5 +281,46 @@ describe('buildLocaleShellPromptContext', () => {
     expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/locale/)
     expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/ref/)
     expect(LOCALE_SHELL_GENERATION_SHAPE_REMINDER).toMatch(/meta/)
+  })
+
+  it('翻译提示词只含源语言文件与目标语言，要求 {locale:...}', () => {
+    const sourceLocale = {
+      schemaVersion: 1,
+      locale: 'en',
+      slug: '',
+      title: 'Home',
+      summary: '',
+      cover: null,
+      seo: { title: 'Home', description: '', ogImage: null },
+      blocks: [],
+      sourceHash: null,
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    }
+    const context = buildTranslatePromptContext({
+      targetLocale: 'zh-CN',
+      pageRole: 'home',
+      sourceLocale,
+      knowledge,
+      knowledgeAssets,
+    })
+
+    expect(context).toEqual({
+      targetLocale: 'zh-CN',
+      pageRole: 'home',
+      sourceLocale,
+      knowledge,
+      knowledgeAssets,
+      output: TRANSLATE_LOCALE_OUTPUT,
+    })
+    expect(context).not.toHaveProperty('content')
+    expect(context).not.toHaveProperty('meta')
+    expect(context).not.toHaveProperty('ref')
+    expect(context).not.toHaveProperty('request')
+    expect(TRANSLATE_LOCALE_OUTPUT).toMatch(/locale/)
+    expect(TRANSLATE_LOCALE_OUTPUT).toMatch(/禁止/)
+    expect(TRANSLATE_LOCALE_OUTPUT).toMatch(/ref/)
+    expect(TRANSLATE_LOCALE_OUTPUT).toMatch(/meta/)
+    expect(TRANSLATE_LOCALE_SHAPE_REMINDER).toMatch(/locale/)
+    expect(TRANSLATE_LOCALE_SHAPE_REMINDER).toMatch(/title/)
   })
 })

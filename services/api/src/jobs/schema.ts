@@ -31,7 +31,17 @@ export async function validateGeneratedContent(content:ManagedContent,reader:Sou
       ids.add(block.id)
       if(block.children.some(child=>!definition.accepts.includes(child.type)))throw new ContentError('VALIDATION_FAILED',{blockId:block.id,field:'children'})
       const errors=validateBlockProps(block.type,definition.fields,block.props)
-      if(errors.length)throw new ContentError('VALIDATION_FAILED',{blockId:block.id,issues:errors})
+      if(errors.length){
+        const first=errors[0]
+        const extra=first?.keyword==='additionalProperties'?String(first.params?.additionalProperty??''):''
+        throw new ContentError('VALIDATION_FAILED',{
+          blockId:block.id,
+          issues:errors,
+          error:extra
+            ?`区块 ${block.id} 的属性包含未声明字段 ${extra}`
+            :`区块 ${block.id} 的属性未通过校验`,
+        })
+      }
       walk(block.children)
     }
   }

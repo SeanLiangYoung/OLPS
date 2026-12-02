@@ -63,6 +63,13 @@ export const LOCALE_SHELL_GENERATION_OUTPUT =
 export const LOCALE_SHELL_GENERATION_SHAPE_REMINDER =
   '上一次输出不是 {locale:...} 形状。本次顶层只能包含 locale，禁止返回 ref、meta。'
 
+/** 翻译：只返回包在 locale 里的完整目标语言文件 */
+export const TRANSLATE_LOCALE_OUTPUT =
+  '顶层只能是 {locale:...}。locale 为完整目标语言文件：在源语言文件基础上翻译全部可见文字，locale 字段改为 targetLocale，保持 schemaVersion、slug、cover、seo、blocks 的 id/type/children 结构及所有媒体 ID 与站内引用不变；item 保留 fields。禁止把 title、slug、blocks、seo 等语言文件字段直接放在顶层，禁止返回 ref、meta。'
+
+export const TRANSLATE_LOCALE_SHAPE_REMINDER =
+  '上一次输出不是 {locale:...} 形状。本次顶层只能包含 locale（值为完整语言文件对象），禁止把 title、slug、blocks、seo 放在顶层，禁止返回 ref、meta。'
+
 function fieldsNeedLink(fields: Array<{ type: string }>): boolean {
   return fields.some((field) => field.type === 'link')
 }
@@ -147,6 +154,24 @@ export function buildLocaleShellPromptContext(input: {
     knowledge: input.knowledge,
     shellLocale: input.shellLocale,
     output: LOCALE_SHELL_GENERATION_OUTPUT,
+  }
+}
+
+/** 组装翻译调用的精简上下文（只给源语言文件，不含 ManagedContent 外壳） */
+export function buildTranslatePromptContext(input: {
+  targetLocale: string
+  pageRole: string | null
+  sourceLocale: Record<string, unknown>
+  knowledge: GenerationKnowledgeDocument[]
+  knowledgeAssets: GenerationKnowledgeAsset[]
+}): Record<string, unknown> {
+  return {
+    targetLocale: input.targetLocale,
+    pageRole: input.pageRole,
+    sourceLocale: input.sourceLocale,
+    knowledge: input.knowledge,
+    knowledgeAssets: input.knowledgeAssets,
+    output: TRANSLATE_LOCALE_OUTPUT,
   }
 }
 
