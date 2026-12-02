@@ -122,6 +122,7 @@ describe('applyJobProgressEvent', () => {
       currentNodeId: 'c',
       lastFailureSummary: 'props 校验失败',
       failedNodeIds: ['b'],
+      failedNodeErrors: { b: 'props 校验失败' },
     })
   })
 
@@ -132,39 +133,47 @@ describe('applyJobProgressEvent', () => {
       payload: { nodeId: 'x', error: 'VALIDATION_FAILED' },
     })
     expect(state.failedNodeIds).toEqual(['x'])
+    expect(state.failedNodeErrors).toEqual({ x: 'VALIDATION_FAILED' })
     state = applyJobProgressEvent(state, { type: 'node_completed', payload: { nodeId: 'x' } })
     expect(state.failedNodeIds).toEqual([])
+    expect(state.failedNodeErrors).toEqual({})
   })
 })
 
 describe('mergeGenerationFailuresIntoScores', () => {
-  it('失败节点覆盖为 critical 红色迫切程度，并标记 generationFailed', () => {
+  it('失败节点覆盖为 critical 红色迫切程度，并标记 generationFailed 与 error', () => {
     const merged = mergeGenerationFailuresIntoScores(
       {
         a: { urgency: 'low', status: 'completed', score: 90 },
         b: { urgency: 'medium', status: 'completed', score: 70 },
       },
       ['b'],
+      { b: 'source=current 仅用于总列表页或分组页' },
     )
     expect(merged.a).toEqual({ urgency: 'low', status: 'completed', score: 90 })
     expect(merged.b).toEqual({
       urgency: 'critical',
       status: 'failed',
       score: 70,
+      error: 'source=current 仅用于总列表页或分组页',
       generationFailed: true,
     })
   })
 })
 
 describe('parseJobProgressStored failedNodeIds', () => {
-  it('往返保存 failedNodeIds；旧数据缺省为空数组', () => {
+  it('往返保存 failedNodeIds 与 failedNodeErrors；旧数据缺省为空', () => {
     const stored = {
       ...emptyJobProgress(2),
       after: 4,
       failedNodeIds: ['n-fail'],
+      failedNodeErrors: { 'n-fail': '评分失败原因' },
     }
-    expect(parseJobProgressStored(serializeJobProgressStored(stored)).failedNodeIds).toEqual(['n-fail'])
+    const parsed = parseJobProgressStored(serializeJobProgressStored(stored))
+    expect(parsed.failedNodeIds).toEqual(['n-fail'])
+    expect(parsed.failedNodeErrors).toEqual({ 'n-fail': '评分失败原因' })
     expect(parseJobProgressStored(JSON.stringify({ after: 1 })).failedNodeIds).toEqual([])
+    expect(parseJobProgressStored(JSON.stringify({ after: 1 })).failedNodeErrors).toEqual({})
   })
 })
 

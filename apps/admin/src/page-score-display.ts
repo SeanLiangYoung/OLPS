@@ -18,6 +18,7 @@ export type PageScoreListItem = {
   urgency: PageScoreUrgency | null
   grade: string | null
   trigger: string
+  error: string | null
   createdAt: string
   completedAt: string | null
 }
@@ -55,7 +56,6 @@ export type PageScoreReport = PageScoreListItem & {
   summary: PageScoreReportSummary | null
   breakdown: PageScoreReportBreakdown | null
   ruleVersion: string | null
-  error: string | null
 }
 
 /** urgency 色点：无报告灰色；critical/high 红；medium 黄；low 绿 */

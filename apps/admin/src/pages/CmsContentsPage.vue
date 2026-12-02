@@ -300,7 +300,13 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
                 <span class="score-status">评分中</span>
               </template>
               <template v-else-if="scoreFor(row)!.status === 'failed'">
-                <el-tag type="danger" size="small">失败</el-tag>
+                <el-tag
+                  type="danger"
+                  size="small"
+                  :title="scoreFor(row)!.error || '评分失败'"
+                >
+                  失败
+                </el-tag>
               </template>
               <template v-else>
                 <span

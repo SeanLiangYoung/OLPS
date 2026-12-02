@@ -25,6 +25,7 @@ function listItem(overrides: Partial<PageScoreListItem> = {}): PageScoreListItem
     urgency: 'medium',
     grade: 'B',
     trigger: 'content_save',
+    error: null,
     createdAt: '2026-03-01T08:00:00.000Z',
     completedAt: '2026-03-01T08:00:12.000Z',
     ...overrides,

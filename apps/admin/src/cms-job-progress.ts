@@ -10,12 +10,15 @@ export type JobProgressCounts = {
   lastFailureSummary: string
   /** 本次任务中生成失败的节点，用于结构表迫切程度标红 */
   failedNodeIds: string[]
+  /** 失败节点对应的错误文案（评分失败为真实渲染原因） */
+  failedNodeErrors: Record<string, string>
 }
 
 export type GenerationScoreOverlay = {
   urgency?: string | null
   status?: string
   score?: number | null
+  error?: string | null
   generationFailed?: boolean
 }
 
@@ -59,13 +62,15 @@ export function emptyJobProgress(nodeTotal = 0): JobProgressCounts {
     currentNodeId: null,
     lastFailureSummary: '',
     failedNodeIds: [],
+    failedNodeErrors: {},
   }
 }
 
-/** 把生成失败节点叠到评分色点上：失败 → critical（红） */
+/** 把生成/评分失败节点叠到评分色点上：失败 → critical（红），并带上 error */
 export function mergeGenerationFailuresIntoScores<T extends GenerationScoreOverlay>(
   scores: Record<string, T>,
   failedNodeIds: string[],
+  failedNodeErrors: Record<string, string> = {},
 ): Record<string, T | (T & { urgency: 'critical'; status: 'failed'; generationFailed: true })> {
   if (!failedNodeIds.length) return scores
   const next: Record<string, T | (T & { urgency: 'critical'; status: 'failed'; generationFailed: true })> = {
@@ -73,11 +78,13 @@ export function mergeGenerationFailuresIntoScores<T extends GenerationScoreOverl
   }
   for (const nodeId of failedNodeIds) {
     const previous = scores[nodeId]
+    const failureError = failedNodeErrors[nodeId]
     next[nodeId] = {
       ...(previous ?? ({} as T)),
       urgency: 'critical',
       status: 'failed',
       score: previous?.score ?? null,
+      error: failureError ?? previous?.error ?? null,
       generationFailed: true,
     }
   }
@@ -147,7 +154,11 @@ export function applyJobProgressEvent(
   options?: { failureText?: (payload: Record<string, unknown>) => string },
 ): JobProgressCounts {
   const payload = event.payload
-  const next: JobProgressCounts = { ...state, failedNodeIds: [...state.failedNodeIds] }
+  const next: JobProgressCounts = {
+    ...state,
+    failedNodeIds: [...state.failedNodeIds],
+    failedNodeErrors: { ...state.failedNodeErrors },
+  }
   switch (event.type) {
     case 'job_started': {
       if (typeof payload.nodeTotal === 'number' && Number.isFinite(payload.nodeTotal) && payload.nodeTotal >= 0) {
@@ -165,20 +176,25 @@ export function applyJobProgressEvent(
       if (nodeId) {
         next.currentNodeId = nodeId
         next.failedNodeIds = next.failedNodeIds.filter((id) => id !== nodeId)
+        if (nodeId in next.failedNodeErrors) {
+          const { [nodeId]: _removed, ...rest } = next.failedNodeErrors
+          next.failedNodeErrors = rest
+        }
       }
       next.completed += 1
       return next
     }
     case 'node_failed': {
       const nodeId = payloadNodeId(payload)
-      if (nodeId) {
-        next.currentNodeId = nodeId
-        if (!next.failedNodeIds.includes(nodeId)) next.failedNodeIds = [...next.failedNodeIds, nodeId]
-      }
-      next.failed += 1
       const text = options?.failureText
         ? options.failureText(payload)
         : failureTextFromPayload(payload, (value) => String(value))
+      if (nodeId) {
+        next.currentNodeId = nodeId
+        if (!next.failedNodeIds.includes(nodeId)) next.failedNodeIds = [...next.failedNodeIds, nodeId]
+        if (text) next.failedNodeErrors = { ...next.failedNodeErrors, [nodeId]: text }
+      }
+      next.failed += 1
       if (text) next.lastFailureSummary = text
       return next
     }
@@ -206,6 +222,12 @@ export function parseJobProgressStored(raw: string | null): JobProgressStored {
   const empty: JobProgressStored = { ...emptyJobProgress(), after: 0 }
   if (!raw) return empty
   const parsed = JSON.parse(raw) as Partial<JobProgressStored>
+  const failedNodeErrors: Record<string, string> = {}
+  if (parsed.failedNodeErrors && typeof parsed.failedNodeErrors === 'object' && !Array.isArray(parsed.failedNodeErrors)) {
+    for (const [key, value] of Object.entries(parsed.failedNodeErrors as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) failedNodeErrors[key] = value
+    }
+  }
   return {
     after: typeof parsed.after === 'number' ? parsed.after : 0,
     completed: typeof parsed.completed === 'number' ? parsed.completed : 0,
@@ -218,6 +240,7 @@ export function parseJobProgressStored(raw: string | null): JobProgressStored {
     failedNodeIds: Array.isArray(parsed.failedNodeIds)
       ? parsed.failedNodeIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
       : [],
+    failedNodeErrors,
   }
 }
 
@@ -232,5 +255,6 @@ export function serializeJobProgressStored(state: JobProgressStored): string {
     currentNodeId: state.currentNodeId,
     lastFailureSummary: state.lastFailureSummary,
     failedNodeIds: state.failedNodeIds,
+    failedNodeErrors: state.failedNodeErrors,
   })
 }
