@@ -52,6 +52,8 @@
 
 ## 5. 表 `page_score_reports`
 
+表定义在 `services/api/src/db-schema.ts` 的 `collaborationSchemaStatements` 中，由独立升级命令 `upgradeCms` 通过 `migrateWithClient` 创建。引入本表时 `cmsUpgradeVersion` 提升为 `3`，已完成旧版本升级的数据库会再次执行结构初始化（`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`）。
+
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `report_id` | `TEXT` PK | 报告 ID |
@@ -92,7 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_page_score_reports_latest
 | `markCompleted(reportId, { score, urgency, grade, summary, breakdown, ruleVersion })` | 置为 `completed`，写入评分字段，`completed_at=now`，清空 `error` |
 | `markFailed(reportId, error)` | 置为 `failed`，写入 `error`，`completed_at=now` |
 | `latestByContent(draftId, ref, contentId, locale)` | 该节点最新一条完整报告；无记录返回 `null` |
-| `listLatestForDraft(draftId, locale)` | 每个 `(ref, content_id)` 最新一条摘要（不含 `summary` / `breakdown` / `ruleVersion` / `error` / `draftId`） |
+| `listLatestForDraft(draftId, locale)` | 每个 `(ref, content_id)` 最新一条摘要（不含 `summary` / `breakdown` / `ruleVersion` / `draftId`；含 `error`） |
 
 ## 7. 适配层
 
@@ -180,7 +182,8 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 
 - `locale` 必填；缺省或空字符串返回 `400`（`VALIDATION_FAILED`）。
 - 返回该草稿在指定语言下，各内容节点的**最新一条**报告摘要。
-- 列表项含：`reportId`、`ref`、`contentId`、`locale`、`revision`、`status`、`score`、`urgency`、`grade`、`trigger`、`createdAt`、`completedAt`。
+- 列表项含：`reportId`、`ref`、`contentId`、`locale`、`revision`、`status`、`score`、`urgency`、`grade`、`trigger`、`error`、`createdAt`、`completedAt`。
+- `error`：`failed` 时为失败原因；其他状态为 `null`。
 - 列表不返回完整 `summary` / `breakdown`。
 
 响应示例：
@@ -199,6 +202,7 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
       "urgency": "medium",
       "grade": "B",
       "trigger": "content_save",
+      "error": null,
       "createdAt": "2026-03-01T08:00:00.000Z",
       "completedAt": "2026-03-01T08:00:12.000Z"
     }
@@ -274,21 +278,23 @@ API 进程侧把渲染 HTML 与站点上下文组装为 `@olps/page-scoring` 的
 2. 对每个节点发 SSE `node_started`。
 3. `readContent` 取当前 revision；内容不存在（`NOT_FOUND`）时发 `node_failed`，父 Job 最终为 `failed`。
 4. 调用 `runPageScore({..., trigger: 'manual_rescore'})`，强制新建报告并跑完整评分。
-5. 成功发 `node_completed`（payload 含 `reportId`）；`runPageScore` 返回 `failed` 时发 `node_failed`。
-6. 任一节点失败则父 Job `failed`；全部成功则 `completed`。
+5. 成功发 `node_completed`（payload 含 `reportId`）；`runPageScore` 返回 `failed` 时发 `node_failed`，`error` 为报告中的真实失败原因（与 `page_score_reports.error` 一致）。
+6. 任一节点失败则父 Job `failed`，`details.failures` 为 `{ nodeId, error }[]`，`details.error` / 顶层失败文案为各节点错误拼接；全部成功则 `completed`。
 
 `content_save` 自动评分不走本 Job，由 §8.0 的 `enqueuePageScoreAfterContentSave` 在保存成功后调度 `runPageScore`。
 
 ## 9.4 Admin 自动驾驶
 
-自动驾驶页（`CmsAiPage`）在处理内容下拉中提供 `score_nodes`（文案：重新评分所选内容）。
+自动驾驶页（`CmsAiPage`）在处理内容下拉中提供 `score_nodes`（文案：生成评分报告）。
 
 - 该操作属于结构操作：与「规划网站结构」「生成所选内容」一样展示网站内容结构表。
 - 运营在结构表勾选节点后，通过顶部「开始处理」发起 `POST /api/jobs/score_nodes`；请求体为勾选后的 `GenerationNode` 树（`filterSelectedGenerationNodes`），字段为 `{ draftId, locale, nodes }`。
 - 未勾选任何节点时，「开始处理」禁用，不发出请求。
-- 结构区仍保留「生成所选内容」按钮；重新评分通过操作下拉与顶部「开始处理」发起。
-- 结构表增加「迫切程度」列：按节点 `contentId`（与结构 `nodeId` 一致）展示 `urgency` 色点。无报告为灰 `#c0c4cc`；`critical` / `high` 为红 `#f56c6c`；`medium` 为黄 `#e6a23c`；`low` 为绿 `#67c23a`。`queued` / `running` 使用脉冲灰点。本轮生成任务的 `node_failed` 叠加强制 `critical` 红点（悬停「生成失败」），优先于已有评分色。
-- 页面在当前草稿与语言下请求 `GET /api/drafts/:draftId/content-scores?locale=`，建成 `Record<nodeId, summary>` 传给结构表；存在 `queued` / `running` 时短轮询；`score_nodes` Job 结束后立即刷新。
+- 「生成评分报告」模式下结构区不展示「添加内容」「保存」「生成所选内容」；仅通过顶部「开始处理」发起。
+- 「生成评分报告」下结构表为只读：名称、类型、所属列表、内容要求显示为文本，不展示「操作」列；仍可勾选节点。
+- 点击「开始处理」后，网站内容结构表隐藏，整页只显示评分进度条；任务进入终态后结构表重新出现。
+- 结构表增加「迫切程度」列：按节点 `contentId`（与结构 `nodeId` 一致）展示 `urgency` 色点。无报告为灰 `#c0c4cc`；`critical` / `high` 为红 `#f56c6c`；`medium` 为黄 `#e6a23c`；`low` 为绿 `#67c23a`。`queued` / `running` 使用脉冲灰点。`status=failed` 或本轮任务 `node_failed` 叠加强制 `critical` 红点；悬停优先展示 `error`（评分失败为真实渲染原因；生成任务无详情时为「生成失败」），优先于已有评分色。
+- 页面在当前草稿与语言下请求 `GET /api/drafts/:draftId/content-scores?locale=`，建成 `Record<nodeId, summary>`（含 `error`）传给结构表；存在 `queued` / `running` 时短轮询；`score_nodes` Job 结束后立即刷新。
 
 ## 10. Admin 页面管理
 

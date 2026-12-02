@@ -39,7 +39,7 @@ PostgreSQL 保存账号、业务关系、凭据和查询索引，Git 保存网�
 | 每个网站独立的知识库与资料投影 | `knowledge_bases`（`site_id` 唯一）、`knowledge_documents`、`knowledge_assets`、`knowledge_imports`（字段见下节） |
 | AI Job 与进度事件 | `jobs`、`job_events` |
 | 询盘与邮件任务 | `inquiries`（含 `attribution`、`locale`）、`inquiry_email_outbox` |
-| 报告与站内事件 | `reports`、`analytics_events` |
+| 报告与站内事件 | `reports`、`page_score_reports`、`analytics_events` |
 | 营销平台连接与选定账户 | `site_integrations`、`integration_credentials` |
 | 服务器端转化发送记录 | `conversion_deliveries` |
 | 投放与分析数据 | `marketing_metrics` |

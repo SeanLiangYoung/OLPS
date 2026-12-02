@@ -222,8 +222,8 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       const requests=flatten(input.nodes!)
       if(new Set(requests.map(node=>node.nodeId)).size!==requests.length)throw new ContentError('VALIDATION_FAILED',{field:'nodeId'})
       await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:requests.length})
-      let failed=false
       const completedIds:string[]=[]
+      const failures:Array<{nodeId:string;error:string}>=[]
       for(const node of requests){
         await appendJobEvent(context.database,jobId,'node_started',{nodeId:node.nodeId})
         try{
@@ -238,18 +238,25 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
             trigger:'manual_rescore',
           })
           if(scored.status==='failed'){
-            failed=true
-            await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,code:'VALIDATION_FAILED',error:'评分失败',details:{reportId:scored.reportId}})
+            const message=scored.error.trim()||'评分失败'
+            failures.push({nodeId:node.nodeId,error:message})
+            await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,code:'VALIDATION_FAILED',error:message,details:{reportId:scored.reportId}})
             continue
           }
           completedIds.push(node.nodeId)
           await appendJobEvent(context.database,jobId,'node_completed',{nodeId:node.nodeId,reportId:scored.reportId})
         }catch(error){
-          failed=true
-          await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,...failure(error)})
+          const failedPayload=failure(error)
+          failures.push({nodeId:node.nodeId,error:failedPayload.error})
+          await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,...failedPayload})
         }
       }
-      if(failed)throw new ContentError('VALIDATION_FAILED',{error:'存在评分失败的节点'})
+      if(failures.length){
+        throw new ContentError('VALIDATION_FAILED',{
+          error:failures.map(entry=>entry.error).join('；'),
+          failures,
+        })
+      }
       await finishJob(context,jobId,{nodeIds:completedIds})
       return
     }
@@ -521,7 +528,15 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
   }
 }
 
-function failure(error:unknown):{code:string;error:string;details:Record<string,unknown>}{return {code:error instanceof ContentError?error.code:'VALIDATION_FAILED',error:error instanceof Error?error.message:String(error),details:error instanceof ContentError?error.details:{}}}
+function failure(error:unknown):{code:string;error:string;details:Record<string,unknown>}{
+  const details=error instanceof ContentError?error.details:{}
+  const fromDetails=typeof details.error==='string'&&details.error.trim()?details.error.trim():null
+  return {
+    code:error instanceof ContentError?error.code:'VALIDATION_FAILED',
+    error:fromDetails??(error instanceof Error?error.message:String(error)),
+    details,
+  }
+}
 async function finishJob(context:ContentContext,jobId:string,result:Record<string,unknown>):Promise<void>{
   await context.database.query("UPDATE jobs SET status='completed',result=$2,updated_at=NOW() WHERE job_id=$1",[jobId,result])
   await appendJobEvent(context.database,jobId,'job_completed',result)

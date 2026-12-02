@@ -101,6 +101,20 @@ it('score_nodes 对 2 个 node 强制重跑评分并写出 manual_rescore 报告
 
     const failedEvent = events.find((event) => event.type === 'node_failed')
     expect(failedEvent?.payload).toMatchObject({ nodeId: missingId, code: 'NOT_FOUND' })
+    expect(typeof failedEvent?.payload.error).toBe('string')
+    expect(String(failedEvent?.payload.error).length).toBeGreaterThan(0)
+
+    const jobFailed = events.find((event) => event.type === 'job_failed')
+    expect(jobFailed?.payload).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      error: expect.any(String),
+      details: {
+        failures: expect.arrayContaining([
+          expect.objectContaining({ nodeId: missingId, error: expect.any(String) }),
+        ]),
+      },
+    })
+    expect(String(jobFailed?.payload.error)).not.toBe('VALIDATION_FAILED')
 
     const reportA = await latestByContent(context.draftId, 'page', first.pageId, 'en', context.database)
     const reportB = await latestByContent(context.draftId, 'page', second.pageId, 'en', context.database)

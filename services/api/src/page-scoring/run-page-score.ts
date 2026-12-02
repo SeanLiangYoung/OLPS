@@ -24,10 +24,9 @@ export type RunPageScoreInput = {
   reportId?: string
 }
 
-export type RunPageScoreResult = {
-  reportId: string
-  status: 'completed' | 'failed' | 'skipped'
-}
+export type RunPageScoreResult =
+  | { reportId: string; status: 'completed' | 'skipped' }
+  | { reportId: string; status: 'failed'; error: string }
 
 type ContentLocaleView = {
   title: string
@@ -92,7 +91,7 @@ export async function runPageScore(
     } catch {
       // 报告行写入失败时仍向调用方返回 failed，由调用方记录日志
     }
-    return { reportId, status: 'failed' }
+    return { reportId, status: 'failed', error: message }
   }
 }
 

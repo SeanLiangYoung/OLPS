@@ -86,6 +86,7 @@ it('content-scores 与 score-report 校验 locale、权限与最新完整报告'
       urgency: 'medium',
       grade: 'B',
       trigger: 'content_save',
+      error: null,
     })
     expect(listBody.items[0]).not.toHaveProperty('summary')
     expect(listBody.items[0]).not.toHaveProperty('breakdown')

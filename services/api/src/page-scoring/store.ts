@@ -24,7 +24,7 @@ export type MarkCompletedFields = {
   ruleVersion: string
 }
 
-/** 列表摘要：不含 summary / breakdown / ruleVersion / error / draftId */
+/** 列表摘要：不含 summary / breakdown / ruleVersion / draftId；含 error 供失败态展示 */
 export type PageScoreReportListItem = {
   reportId: string
   ref: string
@@ -36,6 +36,7 @@ export type PageScoreReportListItem = {
   urgency: PageScoreUrgency | null
   grade: string | null
   trigger: PageScoreTrigger
+  error: string | null
   createdAt: string
   completedAt: string | null
 }
@@ -46,7 +47,6 @@ export type PageScoreReport = PageScoreReportListItem & {
   summary: unknown | null
   breakdown: unknown | null
   ruleVersion: string | null
-  error: string | null
 }
 
 type Queryable = Pick<pg.Pool, 'query'>
@@ -68,6 +68,7 @@ function mapListItem(row: pg.QueryResultRow): PageScoreReportListItem {
     urgency: (row.urgency as PageScoreUrgency | null) ?? null,
     grade: row.grade == null ? null : String(row.grade),
     trigger: row.trigger as PageScoreTrigger,
+    error: row.error == null ? null : String(row.error),
     createdAt: toIso(row.created_at)!,
     completedAt: toIso(row.completed_at),
   }
@@ -80,7 +81,6 @@ function mapReport(row: pg.QueryResultRow): PageScoreReport {
     summary: row.summary ?? null,
     breakdown: row.breakdown ?? null,
     ruleVersion: row.rule_version == null ? null : String(row.rule_version),
-    error: row.error == null ? null : String(row.error),
   }
 }
 
@@ -173,7 +173,7 @@ export async function listLatestForDraft(
 ): Promise<PageScoreReportListItem[]> {
   const result = await database.query(
     `SELECT DISTINCT ON (ref, content_id)
-      report_id, ref, content_id, locale, revision, status, score, urgency, grade, trigger, created_at, completed_at
+      report_id, ref, content_id, locale, revision, status, score, urgency, grade, trigger, error, created_at, completed_at
      FROM page_score_reports
      WHERE draft_id=$1 AND locale=$2
      ORDER BY ref, content_id, created_at DESC`,

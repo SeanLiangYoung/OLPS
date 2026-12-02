@@ -164,10 +164,12 @@ it('runPageScore 对真实草稿页面完成评分，同 revision content_save �
     })
     expect(failed.status).toBe('failed')
     expect(failed.reportId).toMatch(/^psr_/)
+    expect(failed.status === 'failed' && failed.error).toBeTruthy()
     const failedReport = await latestByContent(context.draftId, 'page', missingId, 'en', context.database)
     expect(failedReport).toMatchObject({
       reportId: failed.reportId,
       status: 'failed',
+      error: failed.status === 'failed' ? failed.error : null,
     })
     expect(failedReport?.error).toBeTruthy()
   }),

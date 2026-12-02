@@ -161,7 +161,7 @@ it('知识库投影表含扩展列与新表，CMS 迁移与升级可重复执行
 
     client.release()
 
-    expect(cmsUpgradeVersion).toBeGreaterThanOrEqual(2)
+    expect(cmsUpgradeVersion).toBeGreaterThanOrEqual(3)
     await upgradeCms(database)
     const upgradeClient = await database.connect()
     try {

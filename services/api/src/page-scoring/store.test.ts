@@ -239,8 +239,8 @@ describe('page score store', () => {
       expect(home).not.toHaveProperty('summary')
       expect(home).not.toHaveProperty('breakdown')
       expect(home).not.toHaveProperty('ruleVersion')
-      expect(home).not.toHaveProperty('error')
       expect(home).not.toHaveProperty('draftId')
+      expect(home.error).toBeNull()
 
       const aboutItem = items.find((item) => item.contentId === 'about')!
       expect(aboutItem).toMatchObject({
@@ -250,6 +250,7 @@ describe('page score store', () => {
         urgency: null,
         grade: null,
         revision: 'rev_c',
+        error: null,
       })
     })
   })
