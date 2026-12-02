@@ -335,6 +335,7 @@ export async function fetchKnowledgeAssetFileFromService(
 export type KnowledgeSearchHit = {
   path: string
   snippet: string
+  score?: number
   assetId?: string
   role?: string
 }

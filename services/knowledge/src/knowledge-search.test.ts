@@ -25,6 +25,7 @@ async function ensureProject(baseUrl: string, siteId: string): Promise<void> {
 type SearchHit = {
   path: string
   snippet: string
+  score: number
   assetId?: string
   role?: string
 }
@@ -62,6 +63,39 @@ describe('W4-T1 关键词检索 API', () => {
       expect(body.hits.some((hit) => hit.path === 'wiki/product-overview.md')).toBe(true)
       const wikiHit = body.hits.find((hit) => hit.path === 'wiki/product-overview.md')
       expect(wikiHit?.snippet).toContain('星云清洗机')
+      expect(typeof wikiHit?.score).toBe('number')
+      expect(wikiHit!.score).toBeGreaterThan(0)
+    } finally {
+      close()
+    }
+  })
+
+  it('标题命中优先于仅正文弱相关', async () => {
+    const knowledgeRoot = await makeIsolatedKnowledgeRoot('search-score-order')
+    const siteId = 'search-score-order'
+    const { baseUrl, close } = await startKnowledgeServer({ knowledgeRoot, serviceToken: token })
+    try {
+      await ensureProject(baseUrl, siteId)
+      const projectDir = path.join(knowledgeRoot, siteId)
+      await fs.writeFile(
+        path.join(projectDir, 'wiki', 'weak.md'),
+        '# 其他说明\n\n文中偶尔提到星云清洗机一次。\n',
+        'utf8',
+      )
+      await fs.writeFile(
+        path.join(projectDir, 'wiki', '星云清洗机.md'),
+        '# 星云清洗机\n\n星云清洗机产品手册与规格。\n',
+        'utf8',
+      )
+
+      const res = await authFetch(baseUrl, `/api/v1/projects/${siteId}/search`, {
+        method: 'POST',
+        body: JSON.stringify({ query: '星云清洗机' }),
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as SearchResponse
+      expect(body.hits[0]?.path).toBe('wiki/星云清洗机.md')
+      expect(body.hits[0]!.score).toBeGreaterThan(body.hits.find((hit) => hit.path === 'wiki/weak.md')!.score)
     } finally {
       close()
     }
