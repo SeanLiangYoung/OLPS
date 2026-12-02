@@ -27,7 +27,7 @@ type JobRequestSnapshot={
   assetOwnership:Record<string,string[]>
 }
 
-it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统提示含角色约束',async()=>{
+it('显式 knowledgeDocumentIds 时快照注入资料与 knowledgeAssets；未指定时快照为空，系统提示含角色约束',async()=>{
   expect(cmsJobSystemPrompt).toContain('knowledgeAssets')
   expect(cmsJobSystemPrompt).toContain('qr_code')
   expect(cmsJobSystemPrompt).toMatch(/按角色选用|禁止.*角色/)
@@ -78,18 +78,46 @@ it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统
     )
 
     const baseRequest={draftId:site.draftId,locale:'en',instruction:'Propose one short About Us page.'}
+    const expectedKnowledge=[{documentId:docId,title:'产品说明',content:'正文含素材'}]
+    const expectDocAssets=(snapshot:JobRequestSnapshot)=>{
+      expect(snapshot.knowledge).toEqual(expectedKnowledge)
+      expect(snapshot.knowledgeAssets).toHaveLength(assetRefs.length)
+      expect(snapshot.knowledgeAssets.map(asset=>asset.assetId).sort()).toEqual([...assetRefs].sort())
+      expect(snapshot.knowledgeAssets).toEqual(expect.arrayContaining([
+        {
+          assetId:productAssetId,
+          role:'product_photo',
+          sourcePath:'raw/assets/product.png',
+          mimeType:'image/png',
+          caption:'产品主图',
+          width:800,
+          height:600,
+        },
+        {
+          assetId:qrAssetId,
+          role:'qr_code',
+          sourcePath:'raw/assets/qr.png',
+          mimeType:'image/png',
+          caption:'收款码',
+          width:200,
+          height:200,
+        },
+      ]))
+      expect(snapshot.knowledgeAssets.some(asset=>asset.assetId===orphanAssetId)).toBe(false)
+      expect(snapshot.assetOwnership[docId]?.sort()).toEqual([...assetRefs].sort())
+    }
+    const expectEmptySnapshot=(snapshot:JobRequestSnapshot)=>{
+      expect(snapshot.knowledge).toEqual([])
+      expect(snapshot.knowledgeAssets).toEqual([])
+      expect(snapshot.assetOwnership).toEqual({})
+    }
 
+    // 未传 / 传空数组：快照不预装资料，执行时再按要求检索知识库
     const withoutKnowledge=await submitCmsJob(context,'propose_site_structure',baseRequest,'without-knowledge')
-    const emptySnapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[withoutKnowledge.jobId])).rows[0].request as JobRequestSnapshot
-    expect(emptySnapshot.knowledge).toEqual([])
-    expect(emptySnapshot.knowledgeAssets).toEqual([])
-    expect(emptySnapshot.assetOwnership).toEqual({})
+    expectEmptySnapshot((await client.query('SELECT request FROM jobs WHERE job_id=$1',[withoutKnowledge.jobId])).rows[0].request as JobRequestSnapshot)
 
     const withEmptyIds=await submitCmsJob(context,'propose_site_structure',{...baseRequest,knowledgeDocumentIds:[]},'empty-ids')
-    const emptyIdsSnapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[withEmptyIds.jobId])).rows[0].request as JobRequestSnapshot
-    expect(emptyIdsSnapshot.knowledge).toEqual([])
-    expect(emptyIdsSnapshot.knowledgeAssets).toEqual([])
-    expect(emptyIdsSnapshot.assetOwnership).toEqual({})
+    expectEmptySnapshot((await client.query('SELECT request FROM jobs WHERE job_id=$1',[withEmptyIds.jobId])).rows[0].request as JobRequestSnapshot)
 
     const withKnowledge=await submitCmsJob(
       context,
@@ -97,32 +125,7 @@ it('选中资料时快照注入 knowledgeAssets，未选时不带资产且系统
       {...baseRequest,knowledgeDocumentIds:[docId]},
       'with-knowledge-assets',
     )
-    const snapshot=(await client.query('SELECT request FROM jobs WHERE job_id=$1',[withKnowledge.jobId])).rows[0].request as JobRequestSnapshot
-    expect(snapshot.knowledge).toEqual([{documentId:docId,title:'产品说明',content:'正文含素材'}])
-    expect(snapshot.knowledgeAssets).toHaveLength(assetRefs.length)
-    expect(snapshot.knowledgeAssets.map(asset=>asset.assetId).sort()).toEqual([...assetRefs].sort())
-    expect(snapshot.knowledgeAssets).toEqual(expect.arrayContaining([
-      {
-        assetId:productAssetId,
-        role:'product_photo',
-        sourcePath:'raw/assets/product.png',
-        mimeType:'image/png',
-        caption:'产品主图',
-        width:800,
-        height:600,
-      },
-      {
-        assetId:qrAssetId,
-        role:'qr_code',
-        sourcePath:'raw/assets/qr.png',
-        mimeType:'image/png',
-        caption:'收款码',
-        width:200,
-        height:200,
-      },
-    ]))
-    expect(snapshot.knowledgeAssets.some(asset=>asset.assetId===orphanAssetId)).toBe(false)
-    expect(snapshot.assetOwnership[docId]?.sort()).toEqual([...assetRefs].sort())
+    expectDocAssets((await client.query('SELECT request FROM jobs WHERE job_id=$1',[withKnowledge.jobId])).rows[0].request as JobRequestSnapshot)
 
     const pathDocId=randomUUID()
     const pathAssetId=randomUUID()

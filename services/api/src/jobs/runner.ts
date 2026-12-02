@@ -26,19 +26,24 @@ import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
 import {
   BLOCK_GENERATION_SHAPE_REMINDER,
   LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
+  TRANSLATE_LOCALE_SHAPE_REMINDER,
   buildBlockPromptContext,
   buildGenerationLinkTargets,
   buildLocaleShellPromptContext,
   buildOutlinePromptContext,
+  buildTranslatePromptContext,
   pageRoleFromContent,
   type BlockPromptField,
 } from './generation-prompt-context.js'
-import { selectKnowledgeForNode } from './select-knowledge-for-node.js'
+import { applyTranslatedLocale } from './apply-translated-locale.js'
+import { normalizeLocaleShellOutput } from './normalize-locale-shell-output.js'
+import type { KnowledgeAssetSnapshot } from './associate-knowledge-assets.js'
 import {
-  associateAssetsToDocuments,
-  selectAssetsForDocuments,
-  type KnowledgeAssetSnapshot,
-} from './associate-knowledge-assets.js'
+  emptyJobKnowledgeBundle,
+  loadJobKnowledgeByDocumentIds,
+  resolveJobKnowledgeForGeneration,
+  type JobKnowledgeBundle,
+} from './resolve-job-knowledge.js'
 import {
   assertGenerationMediaRefs,
   contentCloneForMediaSchemaValidation,
@@ -117,54 +122,25 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
   }
   return withContentTransaction(context,false,async client=>{
     const row=await client.query('SELECT site_id FROM site_drafts WHERE draft_id=$1',[context.draftId])
-    const selected=[...new Set(input.knowledgeDocumentIds??[])]
-    const knowledge:Array<{documentId:string;title:string;content:string}>=[]
-    const knowledgeAssets:KnowledgeAssetSnapshot[]=[]
-    let assetOwnership:Record<string,string[]>={}
-    if(selected.length){
-      const documents=await client.query('SELECT d.* FROM knowledge_documents d JOIN knowledge_bases k USING(kb_id) WHERE k.site_id=$1 AND d.doc_id=ANY($2::text[])',[row.rows[0].site_id,selected])
-      if(documents.rowCount!==selected.length)throw new ContentError('FORBIDDEN',{field:'knowledgeDocumentIds'})
-      knowledge.push(...documents.rows.map(document=>({documentId:document.doc_id,title:document.title,content:document.content})))
-      const siteAssets=await client.query(
-        'SELECT a.asset_id,a.role,a.source_path,a.mime_type,a.caption,a.width,a.height FROM knowledge_assets a JOIN knowledge_bases k USING(kb_id) WHERE k.site_id=$1',
-        [row.rows[0].site_id],
-      )
-      const assetSnapshots:KnowledgeAssetSnapshot[]=siteAssets.rows.map(asset=>({
-        assetId:asset.asset_id,
-        role:asset.role??null,
-        sourcePath:asset.source_path,
-        mimeType:asset.mime_type,
-        caption:asset.caption??null,
-        width:asset.width??null,
-        height:asset.height??null,
-      }))
-      const ownership=associateAssetsToDocuments(
-        documents.rows.map(document=>({
-          documentId:document.doc_id,
-          sourcePath:typeof document.source_path==='string'?document.source_path:null,
-          assetRefs:Array.isArray(document.asset_refs)?document.asset_refs.map((ref:unknown)=>String(ref)):[],
-        })),
-        assetSnapshots.map(asset=>({assetId:asset.assetId,sourcePath:asset.sourcePath})),
-      )
-      assetOwnership=Object.fromEntries(ownership.entries())
-      // 把路径关联写回投影，便于资料列表统计与后续 Job 复用
-      for(const document of documents.rows){
-        const nextRefs=ownership.get(document.doc_id)??[]
-        const previous=Array.isArray(document.asset_refs)?document.asset_refs.map((ref:unknown)=>String(ref)):[]
-        if(nextRefs.length===previous.length && nextRefs.every((id,index)=>id===previous[index]))continue
-        await client.query(
-          'UPDATE knowledge_documents SET asset_refs=$2::jsonb,updated_at=NOW() WHERE doc_id=$1',
-          [document.doc_id,JSON.stringify(nextRefs)],
-        )
-      }
-      knowledgeAssets.push(...selectAssetsForDocuments(selected,ownership,assetSnapshots))
-    }
+    const siteId=row.rows[0].site_id
+    // 仅当请求显式给出 knowledgeDocumentIds 时写入快照；否则执行时按节点要求检索知识库
+    const requested=[...new Set(input.knowledgeDocumentIds??[])]
+    const loaded=requested.length
+      ? await loadJobKnowledgeByDocumentIds(client,siteId,requested,{requireAll:true})
+      : emptyJobKnowledgeBundle()
     await client.query("DELETE FROM cms_job_requests r USING jobs j WHERE r.job_id=j.job_id AND r.user_id=$1 AND r.job_type=$2 AND r.idempotency_key=$3 AND j.created_at<=NOW()-INTERVAL '24 hours'",[context.userId,type,idempotencyKey])
     const concurrent=await client.query('SELECT j.*,r.request_hash FROM cms_job_requests r JOIN jobs j USING(job_id) WHERE r.user_id=$1 AND r.job_type=$2 AND r.idempotency_key=$3',[context.userId,type,idempotencyKey])
     if(concurrent.rowCount){if(concurrent.rows[0].request_hash!==hash)throw new ContentError('REVISION_CONFLICT');return {jobId:concurrent.rows[0].job_id,type,status:concurrent.rows[0].status}}
     const jobId=randomUUID()
-    const snapshot:JobSnapshot={input,targets,knowledge,knowledgeAssets,assetOwnership,...(strings?{strings}:{})}
-    await client.query("INSERT INTO jobs(job_id,user_id,draft_id,site_id,type,status,request,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,NOW(),NOW())",[jobId,context.userId,context.draftId,row.rows[0].site_id,type,snapshot])
+    const snapshot:JobSnapshot={
+      input,
+      targets,
+      knowledge:loaded.knowledge,
+      knowledgeAssets:loaded.knowledgeAssets,
+      assetOwnership:loaded.assetOwnership,
+      ...(strings?{strings}:{}),
+    }
+    await client.query("INSERT INTO jobs(job_id,user_id,draft_id,site_id,type,status,request,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,NOW(),NOW())",[jobId,context.userId,context.draftId,siteId,type,snapshot])
     await client.query('INSERT INTO cms_job_requests VALUES($1,$2,$3,$4,$5)',[jobId,context.userId,type,idempotencyKey,hash])
     await client.query("INSERT INTO job_events(job_id,event_id,type,payload) VALUES($1,1,'job_queued','{}')",[jobId])
     return {jobId,type,status:'queued'}
@@ -200,13 +176,54 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
     const outlineCatalogue=registry.list().map(block=>({type:block.type,name:block.name,description:block.description,accepts:block.accepts,fieldTypes:block.fields.map(field=>field.type)}))
     const linkIndex=buildGeneratedLinkIndex(model,input.locale)
     const linkTargets=buildGenerationLinkTargets(model,input.locale)
-    const prompt={request:input,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,company:model.settings.company,plugins:model.plugins,connectors:model.publishConfig.connectors,blocks:catalogue}
+    const siteId=String(job.site_id)
+    const explicitBundle:JobKnowledgeBundle|null=(input.knowledgeDocumentIds?.length)
+      ?{knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,assetOwnership:snapshot.assetOwnership??{}}
+      :null
+    const existingPages=summarizeExistingPages(model,input.locale)
+    const existingCollections=summarizeExistingCollections(model,input.locale)
+    const siteStatus=JSON.stringify({
+      existingPages:existingPages.map(page=>({pageId:page.pageId,title:page.title,role:page.role})),
+      existingCollections:existingCollections.map(collection=>({
+        collectionId:collection.collectionId,
+        name:collection.name,
+        prefix:collection.prefix,
+        title:collection.title,
+        levels:collection.levels.map(level=>level.name),
+      })),
+    })
+    const knowledgeCache=new Map<string,JobKnowledgeBundle>()
+    const knowledgeFor=async(title:string,requirements:string):Promise<JobKnowledgeBundle>=>{
+      const cacheKey=`${title}\n${requirements}`
+      const cached=knowledgeCache.get(cacheKey)
+      if(cached)return cached
+      const bundle=await resolveJobKnowledgeForGeneration({
+        context,
+        siteId,
+        title,
+        requirements,
+        siteStatus,
+        explicitBundle,
+      })
+      knowledgeCache.set(cacheKey,bundle)
+      return bundle
+    }
+    const promptBase={request:input,company:model.settings.company,plugins:model.plugins,connectors:model.publishConfig.connectors,blocks:catalogue}
     if(job.type==='propose_site_structure'){
       await appendJobEvent(context.database,jobId,'job_started',{})
-      const existingPages=summarizeExistingPages(model,input.locale)
-      const existingCollections=summarizeExistingCollections(model,input.locale)
+      const structureKnowledge=await resolveJobKnowledgeForGeneration({
+        context,
+        siteId,
+        title:'',
+        requirements:'',
+        instruction:input.instruction??'',
+        siteStatus,
+        explicitBundle,
+      })
       const result=await completeJson({system,user:JSON.stringify({
-        ...prompt,
+        ...promptBase,
+        knowledge:structureKnowledge.knowledge,
+        knowledgeAssets:structureKnowledge.knowledgeAssets,
         existingPages,
         existingCollections,
         structureRules:proposeSiteStructureRules,
@@ -264,7 +281,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       await appendJobEvent(context.database,jobId,'job_started',{})
       const source=snapshot.strings!.source as {strings:Record<string,string>}
       if(!source)throw new ContentError('NOT_FOUND')
-      const result=await completeJson({system,user:JSON.stringify({...prompt,source,output:'{strings: {key: translated string}}'})})
+      const result=await completeJson({system,user:JSON.stringify({...promptBase,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,source,output:'{strings: {key: translated string}}'})})
       const parsed=z.object({strings:z.record(z.string(),z.string())}).strict().parse(result)
       if(Object.keys(source.strings).sort().join('\0')!==Object.keys(parsed.strings).sort().join('\0'))throw new ContentError('VALIDATION_FAILED')
       await withContentTransaction(context,true,async(_client,backups)=>{
@@ -322,6 +339,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         normalizeSpecialPageSlug(content)
         if(target.revision===null){
           if(!target.node)throw new ContentError('VALIDATION_FAILED',{field:'node'})
+          const shellKnowledge=await knowledgeFor(target.node.title,target.node.requirements)
           const localeShellSchema=z.object({locale:z.record(z.string(),z.unknown())}).strict()
           const localePrompt=buildLocaleShellPromptContext({
             locale:input.locale,
@@ -333,16 +351,16 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
               requirements:target.node.requirements,
               ...(target.node.collectionId?{collectionId:target.node.collectionId}:{}),
             },
-            knowledge:snapshot.knowledge,
+            knowledge:shellKnowledge.knowledge,
             shellLocale:content.locale,
           })
-          let localeResult=localeShellSchema.safeParse(await completeJson({system,user:JSON.stringify(localePrompt)}))
+          let localeResult=localeShellSchema.safeParse(normalizeLocaleShellOutput(await completeJson({system,user:JSON.stringify(localePrompt)})))
           if(!localeResult.success){
-            localeResult=localeShellSchema.safeParse(await completeJson({system,user:JSON.stringify({
+            localeResult=localeShellSchema.safeParse(normalizeLocaleShellOutput(await completeJson({system,user:JSON.stringify({
               ...localePrompt,
               previousErrors:localeResult.error.issues,
               reminder:LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
-            })}))
+            })})))
             if(!localeResult.success){
               throw new ContentError('VALIDATION_FAILED',{
                 field:'locale',
@@ -364,51 +382,79 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           const registered=registry.get(block.type)
           if(!registered)throw new ContentError('VALIDATION_FAILED',{blockType:block.type})
           const fields=registered.fields as BlockPromptField[]
-          const rewriteAssets=snapshot.knowledgeAssets
+          const pageTitle=String(content.locale.title??'')
+          const rewriteBundle=await knowledgeFor(pageTitle,input.instruction??'')
           const rewritePrompt=buildBlockPromptContext({
             locale:input.locale,
             pageRole:pageRoleFromContent(content),
-            title:String(content.locale.title??''),
-            knowledge:snapshot.knowledge,
-            knowledgeAssets:rewriteAssets,
+            title:pageTitle,
+            knowledge:rewriteBundle.knowledge,
+            knowledgeAssets:rewriteBundle.knowledgeAssets,
             linkTargets,
             block:{id:block.id,type:block.type,requirements:input.instruction??''},
             fields,
             fieldShapes:shapeExamplesForFields(fields),
-            mediaGuidance:mediaGuidanceForPrompt(rewriteAssets.length),
+            mediaGuidance:mediaGuidanceForPrompt(rewriteBundle.knowledgeAssets.length),
             existingProps:block.props,
           })
           const output=await completeJson({system,user:JSON.stringify(rewritePrompt)})
           const rewritten=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().parse(output)
           block.props=finalizeGeneratedBlockProps(rewritten.props,fields,linkIndex)
-          assertGenerationMediaRefs(block.props,fields,new Set(rewriteAssets.map(asset=>asset.assetId)))
+          assertGenerationMediaRefs(block.props,fields,new Set(rewriteBundle.knowledgeAssets.map(asset=>asset.assetId)))
         }else if(job.type==='generate_seo'){
-          const output=await completeJson({system,user:JSON.stringify({...prompt,content,output:'{seo:{title,description,ogImage:null|{mediaId}}}'})})
+          const seoTitle=String(content.locale.title??'')
+          const seoBundle=await knowledgeFor(seoTitle,input.instruction??'')
+          const output=await completeJson({system,user:JSON.stringify({...promptBase,knowledge:seoBundle.knowledge,knowledgeAssets:seoBundle.knowledgeAssets,content,output:'{seo:{title,description,ogImage:null|{mediaId}}}'})})
           content.locale.seo=z.object({seo:z.object({title:z.string().max(60),description:z.string().max(160),ogImage:z.object({mediaId:z.string()}).strict().nullable()}).strict()}).strict().parse(output).seo
         }else if(job.type==='translate_node'||job.type==='translate_site'){
-          const output=await completeJson({system,user:JSON.stringify({...prompt,content,targetLocale:input.targetLocale,output:'{locale:完整目标语言文件，保持区块id/type/children结构与所有媒体ID和站内引用}'})})
-          const localized=z.object({locale:z.record(z.string(),z.unknown())}).strict().parse(output).locale
-          ensureLocaleSchemaVersion(localized)
-          if(localized.locale!==input.targetLocale)throw new ContentError('VALIDATION_FAILED')
+          const localeShellSchema=z.object({locale:z.record(z.string(),z.unknown())}).strict()
+          const translatePrompt=buildTranslatePromptContext({
+            targetLocale:input.targetLocale!,
+            pageRole:pageRoleFromContent(content),
+            sourceLocale:content.locale,
+            knowledge:snapshot.knowledge,
+            knowledgeAssets:snapshot.knowledgeAssets,
+          })
+          let translateResult=localeShellSchema.safeParse(normalizeLocaleShellOutput(await completeJson({system,user:JSON.stringify(translatePrompt)})))
+          if(!translateResult.success){
+            translateResult=localeShellSchema.safeParse(normalizeLocaleShellOutput(await completeJson({system,user:JSON.stringify({
+              ...translatePrompt,
+              previousErrors:translateResult.error.issues,
+              reminder:TRANSLATE_LOCALE_SHAPE_REMINDER,
+            })})))
+            if(!translateResult.success){
+              throw new ContentError('VALIDATION_FAILED',{
+                field:'locale',
+                issues:translateResult.error.issues,
+                error:'翻译结果语言文件格式无效',
+              })
+            }
+          }
+          const translated=translateResult.data.locale
+          ensureLocaleSchemaVersion(translated)
+          if(translated.locale!==input.targetLocale){
+            throw new ContentError('VALIDATION_FAILED',{field:'locale',error:`翻译结果语言为 ${String(translated.locale)}，期望 ${input.targetLocale}`})
+          }
           const identity=(blocks:BlockNode[]):unknown=>blocks.map(block=>({id:block.id,type:block.type,children:identity(block.children)}))
-          if(canonical(identity(content.locale.blocks as BlockNode[]))!==canonical(identity(localized.blocks as BlockNode[])))throw new ContentError('VALIDATION_FAILED',{field:'blocks'})
+          if(canonical(identity(content.locale.blocks as BlockNode[]))!==canonical(identity(translated.blocks as BlockNode[]))){
+            throw new ContentError('VALIDATION_FAILED',{field:'blocks',error:'翻译结果改变了区块 id/type/children 结构'})
+          }
+          const localized=applyTranslatedLocale({
+            sourceLocale:content.locale,
+            translatedLocale:translated,
+            targetLocale:input.targetLocale!,
+            registry,
+          })
+          ensureLocaleSchemaVersion(localized)
           localized.sourceHash=input.targetLocale===model.settings.defaultLocale?null:sourceHashFor(content.locale)
           content.locale=localized
           normalizeSpecialPageSlug(content)
         }else{
           const nodeTitle=target.node?.title??String(content.locale.title??'')
           const nodeRequirements=target.node?.requirements??input.instruction??''
-          const nodeKnowledge=selectKnowledgeForNode({
-            documents:snapshot.knowledge,
-            title:nodeTitle,
-            requirements:nodeRequirements,
-          })
-          const ownership=new Map<string,string[]>(Object.entries(snapshot.assetOwnership??{}))
-          const nodeAssets=selectAssetsForDocuments(
-            nodeKnowledge.map(document=>document.documentId),
-            ownership,
-            snapshot.knowledgeAssets,
-          )
+          const nodeBundle=await knowledgeFor(nodeTitle,nodeRequirements)
+          const nodeKnowledge=nodeBundle.knowledge
+          const nodeAssets=nodeBundle.knowledgeAssets
           const allowedAssetIds=new Set(nodeAssets.map(asset=>asset.assetId))
           const mediaGuidance=mediaGuidanceForPrompt(nodeAssets.length)
           const pageRole=pageRoleFromContent(content)
@@ -505,7 +551,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           prepared.push({content:promoted,revision:target.revision})
         }
       }catch(error){
-        if(job.type!=='generate_nodes')throw error
+        if(job.type!=='generate_nodes'&&job.type!=='translate_site')throw error
         failed=true
         await appendJobEvent(context.database,jobId,'node_failed',{nodeId:id,...failure(error)})
       }
