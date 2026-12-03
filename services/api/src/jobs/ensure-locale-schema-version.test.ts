@@ -23,4 +23,17 @@ describe('ensureLocaleSchemaVersion', () => {
     ensureLocaleSchemaVersion(locale)
     expect(locale.schemaVersion).toBe(1)
   })
+
+  it('传入 targetLocale 时强制写入 locale 字段', () => {
+    const locale = { schemaVersion: 1, title: '首页', blocks: [] }
+    ensureLocaleSchemaVersion(locale, 'zh-CN')
+    expect(locale.schemaVersion).toBe(1)
+    expect(locale.locale).toBe('zh-CN')
+  })
+
+  it('传入 targetLocale 时覆盖模型写错的语言代码', () => {
+    const locale = { schemaVersion: 1, locale: 'en', title: '首页' }
+    ensureLocaleSchemaVersion(locale, 'zh-CN')
+    expect(locale.locale).toBe('zh-CN')
+  })
 })
