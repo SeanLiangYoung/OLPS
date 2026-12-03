@@ -177,6 +177,7 @@ export {
   COLLECTION_LIST_MISSING_COLLECTION_ID_ERROR,
   assertCollectionListSourceForContent,
   collectionListSourceError,
+  repairCollectionListSource,
 } from './blocks/collection-list-source.js'
 
 export { createMemorySourceReader } from './memory-source-reader.js'
