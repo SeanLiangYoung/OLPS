@@ -17,6 +17,11 @@ test('四类内容的新建、筛选、编辑和引用保护，以及两层分�
     await dialog.getByLabel('标题',{exact:true}).fill(title)
     await dialog.getByLabel('网址名称',{exact:true}).fill(slug)
     if(parent)await dialog.getByRole('combobox',{name:/^上级分组/}).selectOption(parent)
+    if(label==='内容类型'){
+      await dialog.getByRole('button',{name:'创建并打开',exact:true}).click()
+      await expect(page).toHaveURL(/\/collections\/[^/]+$/)
+      return new URL(page.url()).pathname.split('/').at(-1)!
+    }
     await dialog.getByRole('button',{name:'创建并编辑',exact:true}).click()
     await expect(page).toHaveURL(/\/content\/(page|collection|group|item)\//)
     await expect(page.getByLabel('标题',{exact:true})).toHaveValue(title)
@@ -55,8 +60,26 @@ test('四类内容的新建、筛选、编辑和引用保护，以及两层分�
     const row=page.locator('tbody tr').filter({hasText:entry.title})
     await expect(row).toHaveCount(1)
     await expect(page.locator('tbody tr')).toHaveCount(1)
-    await row.getByRole('button',{name:'编辑内容',exact:true}).click()
-    await expect(page.getByLabel('标题',{exact:true})).toHaveValue(entry.title)
+    if(entry.ref==='collection'){
+      await row.getByRole('button',{name:'管理内容',exact:true}).click()
+      const drawer=page.getByTestId('collection-groups-drawer')
+      await expect(drawer).toBeVisible()
+      await expect(drawer.getByText('根分组甲',{exact:true})).toBeVisible()
+      await drawer.getByRole('button',{name:'改名',exact:true}).first().click()
+      const rename=page.getByRole('dialog',{name:'分组改名'})
+      await rename.getByLabel('标题',{exact:true}).fill('根分组甲改名')
+      await rename.getByRole('button',{name:'保存',exact:true}).click()
+      await expect(drawer.getByText('根分组甲改名',{exact:true})).toBeVisible()
+      await drawer.getByRole('button',{name:'改名',exact:true}).first().click()
+      await page.getByRole('dialog',{name:'分组改名'}).getByLabel('标题',{exact:true}).fill('根分组甲')
+      await page.getByRole('dialog',{name:'分组改名'}).getByRole('button',{name:'保存',exact:true}).click()
+      await expect(drawer.getByText('根分组甲',{exact:true})).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(drawer).toBeHidden()
+    }else{
+      await row.getByRole('button',{name:'编辑内容',exact:true}).click()
+      await expect(page.getByLabel('标题',{exact:true})).toHaveValue(entry.title)
+    }
     await page.goto(entry.path)
     if(entry.ref==='group')await page.getByRole('button',{name:'分组',exact:true}).click()
     await page.locator('tbody tr').filter({hasText:entry.title}).getByRole('button',{name:'删除',exact:true}).click()

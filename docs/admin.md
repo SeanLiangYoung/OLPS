@@ -41,6 +41,7 @@
 |------|--------|------|
 | 仪表盘 | — | `/dashboard` |
 | 页面 | 全部页面、新建页面 | `/pages` |
+| 全部内容类型 | 内容类型目录：新建类型、进入各类型管理内容；字段与层级在设置的「内容类型」中编辑 | `/collections` |
 | 每个内容类型各占一项，例如「新闻」「产品」「解决方案」 | 全部条目、分组、列表页 | `/collections/:collectionId` |
 | 媒体 | 媒体库、上传 | `/media` |
 | 网站资料 | — | `/knowledge` |
@@ -49,7 +50,7 @@
 | 插件 | 已安装插件、上传插件、设置 | `/plugins` |
 | 营销集成 | — | `/integrations` |
 | 工具 | AI 建站、报告、网站文件、发布记录 | `/generate`、`/reports`、`/publish` |
-| 设置 | 常规、搜索引擎、内容类型、发布目标、成员 | `/settings/general`、`/settings/search`、`/settings/content-types`、`/settings/targets`、`/settings/members` |
+| 设置 | 常规、社交链接、语言支持、搜索引擎、内容类型、发布目标、成员 | `/settings/general`、`/settings/social`、`/settings/locales`、`/settings/search`、`/settings/content-types`、`/settings/targets`、`/settings/members` |
 
 编辑器路由使用 `/content/:ref/:id`，`ref` 为 `page`、`collection`、`group` 或 `item`。编辑器使用当前选定的草稿读取内容，并通过查询参数 `?locale=<语言>` 选择正在编辑的语言。
 
@@ -76,7 +77,8 @@
 
 ### 4.3 内容类型
 
-- 左侧是分组树，可以拖拽调整层级和顺序；右侧是当前分组下的条目列表。
+- **全部内容类型**（`/collections`）：目录页，列出名称、网址名称、发布设置；操作是「管理内容」与删除。新建后进入该类型的管理页。字段、层级在设置的「内容类型」中编辑。
+- 进入某一类型后，左侧是分组树，可以拖拽调整层级和顺序；右侧是当前分组下的条目列表。
 - 条目可以拖到另一个分组；在条目设置里可以加入多个分组，并选择主分组。
 - 列表页（总列表页）、分组、条目都在编辑器里编辑。
 - 列：标题、状态、发布时间、各语言翻译状态、更新时间。
@@ -152,7 +154,9 @@ Wiki 文件为权威，列表数据来自 Postgres 投影。详细流程见 [des
 
 ### 4.12 设置
 
-- **常规**：网站名称、网站地址、公司信息（名称、地址、电话、邮箱）、网站图标、社交账号链接、语言（见 [localization.md](localization.md)）。
+- **常规**：网站名称、网站地址、公司信息（名称、地址、电话、邮箱）、网站图标。
+- **社交链接**：社交账号链接。
+- **语言支持**：已启用语言、默认语言、添加与移除语言（见 [localization.md](localization.md)）。
 - **搜索引擎**：允许搜索引擎收录、允许 AI 搜索引用、允许 AI 训练使用，见 [platform-defaults.md](platform-defaults.md)。
 - **内容类型**：新建内容类型，修改名称、地址前缀、层级、字段。
 - **发布目标**：添加、测试、启用、停用发布目标，见 [static-output.md](static-output.md)。
@@ -196,6 +200,8 @@ GET    /api/drafts
 POST   /api/drafts                    # 必须提供已有 siteId
 GET/PUT /api/drafts/:draftId/settings
 POST   /api/drafts/:draftId/locales
+GET    /api/drafts/:draftId/locales/:code/impact
+DELETE /api/drafts/:draftId/locales/:code
 POST   /api/sites/:siteId/publish
 POST   /api/sites/:siteId/drafts/:draftId/pull
 POST   /api/sites/:siteId/drafts/:draftId/continue

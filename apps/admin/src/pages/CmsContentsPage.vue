@@ -18,6 +18,7 @@ import {
   type PageScoreListItem,
 } from '../page-score-display'
 import CmsFieldEditor from '../editor/CmsFieldEditor.vue'
+import CmsCollectionGroupsDrawer from '../components/CmsCollectionGroupsDrawer.vue'
 import CmsGroupTree, { type GroupTreeNode } from '../components/CmsGroupTree.vue'
 import CmsPageScoreReportDrawer from '../components/CmsPageScoreReportDrawer.vue'
 
@@ -27,6 +28,8 @@ const tab = ref<'items' | 'groups' | 'index'>('items')
 const collectionId = computed(() => String(route.params.collectionId ?? ''))
 const kind = computed<Content['ref']>(() => route.path === '/pages' ? 'page' : !collectionId.value || tab.value === 'index' ? 'collection' : tab.value === 'groups' ? 'group' : 'item')
 const listingAllPages = computed(() => route.path === '/pages')
+/** 全部内容类型目录：不展示评分/报告，主操作打开该类型分组抽屉 */
+const listingAllCollections = computed(() => route.path === '/collections' && !collectionId.value)
 const labels = { page: '页面', collection: '内容类型', group: '分组', item: '条目' }
 const records = ref<Content[]>([]); const groups = ref<Content[]>([])
 const definition = ref<Content | null>(null); const definitionRevision = ref('')
@@ -39,6 +42,8 @@ const scoreItems = ref<PageScoreListItem[]>([])
 const scoreMap = computed(() => indexPageScoresByContent(scoreItems.value))
 const scoreDrawerOpen = ref(false)
 const scoreTarget = ref<{ contentRef: string; contentId: string } | null>(null)
+const groupsDrawerOpen = ref(false)
+const groupsDrawerTarget = ref<Content | null>(null)
 let generation=0
 let scoreGeneration=0
 let scorePollTimer: ReturnType<typeof setTimeout> | null = null
@@ -172,6 +177,10 @@ function edit(entry: Content): void {
     query: { locale: contentLocale.value, ...(targetCollection ? { collectionId: targetCollection } : {}) },
   })
 }
+function manageCollection(entry: Content): void {
+  groupsDrawerTarget.value = entry
+  groupsDrawerOpen.value = true
+}
 function editGroup(groupId: string): void { const entry = groups.value.find(group => id(group) === groupId); if (entry) edit(entry) }
 function tree(parent: string | null = null): GroupTreeNode[] { return groups.value.filter(group => (group.meta.parentGroupId ?? null) === parent).sort((a,b) => Number(a.meta.order)-Number(b.meta.order)).map(group => ({ id: id(group), title: group.locale.title, children: tree(id(group)) })) }
 function openCreate(): void { title.value = ''; slug.value = ''; parentId.value = ''; chosenGroups.value = []; fields.value = {}; creating.value = true }
@@ -198,6 +207,10 @@ async function create(): Promise<void> {
     if (!contextUnchanged()) return
     creating.value = false
     const entry = response[selectedKind]
+    if (selectedKind === 'collection' && !selectedCollection) {
+      await router.push(`/collections/${id(entry)}`)
+      return
+    }
     await router.push({ path: `/content/${entry.ref}/${id(entry)}`, query: { locale: selectedLocale, ...(selectedCollection ? { collectionId: selectedCollection } : {}) } })
   } catch (reason) { if (contextUnchanged()) error.value = (reason as Error).message } finally { busy.value = false }
 }
@@ -213,10 +226,51 @@ async function remove(): Promise<void> {
   } catch (reason) { error.value = reason instanceof ApiError && reason.status === 409 ? '此内容仍被其他位置引用，请修改引用后删除。' : (reason as Error).message } finally { busy.value = false }
 }
 async function reorder(value: { parentId: string | null; ids: string[] }): Promise<void> {
+  if (!collectionId.value || !definitionRevision.value || busy.value) return
+  const currentIds = groups.value
+    .filter((group) => (group.meta.parentGroupId ?? null) === value.parentId)
+    .sort((a, b) => Number(a.meta.order) - Number(b.meta.order))
+    .map(id)
+  if (
+    currentIds.length === value.ids.length
+    && currentIds.every((groupId, index) => groupId === value.ids[index])
+  ) return
+
+  busy.value = true
+  error.value = ''
+  message.value = ''
+  const previousGroups = groups.value
+  const previousRecords = records.value
+  const previousRevision = definitionRevision.value
+  const orderById = new Map(value.ids.map((groupId, order) => [groupId, order]))
+  const applyOrder = (entry: Content): Content => {
+    const order = orderById.get(id(entry))
+    if (order === undefined) return entry
+    return { ...entry, meta: { ...entry.meta, order } }
+  }
+  groups.value = groups.value.map(applyOrder)
+  records.value = records.value.map(applyOrder)
   try {
-    await api('POST', `/api/drafts/${getSelectedDraftId()}/collections/${collectionId.value}/reorder`, { ref: 'group', locale: contentLocale.value, revision: definitionRevision.value, orders: value.ids.map((groupId, order) => ({ id: groupId, order })) })
-    await load(); message.value = '分组顺序已保存'
-  } catch (reason) { error.value = (reason as Error).message }
+    const result = await api<{ revision: string }>(
+      'POST',
+      `/api/drafts/${getSelectedDraftId()}/collections/${collectionId.value}/reorder`,
+      {
+        ref: 'group',
+        locale: contentLocale.value,
+        revision: previousRevision,
+        orders: value.ids.map((groupId, order) => ({ id: groupId, order })),
+      },
+    )
+    definitionRevision.value = result.revision
+    message.value = '分组顺序已保存'
+  } catch (reason) {
+    groups.value = previousGroups
+    records.value = previousRecords
+    definitionRevision.value = previousRevision
+    error.value = (reason as Error).message
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 
@@ -265,7 +319,7 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
       <el-table v-loading="loading" :data="records" :empty-text="listingAllPages ? '没有找到页面。' : `没有找到${labels[kind]}。`" style="width: 100%">
         <el-table-column label="标题" min-width="200">
           <template #default="{ row }">
-            <RouterLink v-if="row.ref === 'collection' && kind === 'collection' && !collectionId" :to="`/collections/${id(row)}`">
+            <RouterLink v-if="listingAllCollections" :to="`/collections/${id(row)}`">
               {{ row.locale.title }}
             </RouterLink>
             <el-button v-else link type="primary" @click="edit(row)">{{ row.locale.title }}</el-button>
@@ -276,6 +330,11 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
             <el-tag size="small">{{ sitePageTypeLabels[row.ref as Content['ref']] }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column v-if="listingAllCollections" label="网址名称" width="160">
+          <template #default="{ row }">
+            {{ row.meta.prefix || '—' }}
+          </template>
+        </el-table-column>
         <el-table-column label="发布设置" width="120">
           <template #default="{ row }">
             <el-tag :type="row.meta.status === 'published' ? 'success' : 'info'" size="small">
@@ -283,7 +342,7 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="评分" width="160">
+        <el-table-column v-if="!listingAllCollections" label="评分" width="160">
           <template #default="{ row }">
             <button
               type="button"
@@ -320,11 +379,16 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
             </button>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="280">
+        <el-table-column label="操作" :width="listingAllCollections ? 200 : 280">
           <template #default="{ row }">
             <div class="row">
-              <el-button @click="edit(row)">编辑内容</el-button>
-              <el-button link type="primary" @click="openScoreReport(row)">查看报告</el-button>
+              <template v-if="listingAllCollections">
+                <el-button @click="manageCollection(row)">管理内容</el-button>
+              </template>
+              <template v-else>
+                <el-button @click="edit(row)">编辑内容</el-button>
+                <el-button link type="primary" @click="openScoreReport(row)">查看报告</el-button>
+              </template>
               <el-button type="danger" plain @click="deleting = row">删除</el-button>
             </div>
           </template>
@@ -380,7 +444,7 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
         />
         <div class="row dialog-actions">
           <el-button type="primary" native-type="submit" :loading="busy">
-            {{ busy ? '正在创建…' : '创建并编辑' }}
+            {{ busy ? '正在创建…' : listingAllCollections ? '创建并打开' : '创建并编辑' }}
           </el-button>
           <el-button @click="creating = false">取消</el-button>
         </div>
@@ -405,6 +469,14 @@ async function reorder(value: { parentId: string | null; ids: string[] }): Promi
       :draft-id="draftId"
       :content-ref="scoreTarget?.contentRef || ''"
       :content-id="scoreTarget?.contentId || ''"
+      :locale="contentLocale"
+    />
+
+    <CmsCollectionGroupsDrawer
+      v-model="groupsDrawerOpen"
+      :draft-id="draftId"
+      :collection-id="groupsDrawerTarget ? id(groupsDrawerTarget) : ''"
+      :collection-title="groupsDrawerTarget?.locale.title || ''"
       :locale="contentLocale"
     />
   </section>
