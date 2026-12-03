@@ -7,6 +7,7 @@ import { selectedSiteIdState, selectedSiteNameState, selectedDraftIdState, selec
 import { contentLocale, selectLocale, siteDrafts, selectDraft, type CmsSite, type CmsDraft } from './cms-state'
 import { resolveCmsBreadcrumbs } from './cmsBreadcrumbs'
 import { buildCmsSidebarMenu, resolveCmsSidebarOpenGroup } from './cmsSidebarMenu'
+import { localeDisplayName } from './locale-options'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,13 +22,6 @@ const creatingDraft = ref(false)
 const draftName = ref('')
 const draftBusy = ref(false)
 let generation = 0
-
-const localeLabel = (code: string): string => {
-  if (code === 'en') return 'English'
-  if (code === 'zh-CN') return '简体中文'
-  if (code === 'zh-TW') return '繁體中文'
-  return code
-}
 
 const activeMenu = computed(() => {
   const path = route.path
@@ -154,7 +148,7 @@ async function createDraft(): Promise<void> {
             <el-option
               v-for="locale in locales"
               :key="locale.code"
-              :label="localeLabel(locale.code)"
+              :label="localeDisplayName(locale.code)"
               :value="locale.code"
             />
           </el-select>

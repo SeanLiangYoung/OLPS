@@ -64,6 +64,8 @@ test('从菜单进入所有设置页面并管理真实主题与含密钥的插�
   const nav = page.getByRole('navigation', { name: '网站管理导航' })
   const sections = [
     ['常规设置', '/settings/general', '常规设置'],
+    ['社交链接', '/settings/social', '社交链接'],
+    ['语言支持', '/settings/locales', '语言支持'],
     ['搜索设置', '/settings/search', '搜索设置'],
     ['内容类型设置', '/settings/content-types', '内容类型'],
     ['发布目标', '/settings/targets', '发布目标'],

@@ -23,4 +23,15 @@ describe('resolveCmsBreadcrumbs', () => {
   it('未知路径返回空列表', () => {
     expect(resolveCmsBreadcrumbs('/login')).toEqual([])
   })
+
+  it('社交链接与语言支持返回对应面包屑', () => {
+    expect(resolveCmsBreadcrumbs('/settings/social')).toEqual([
+      { label: '网站设置' },
+      { label: '社交链接' },
+    ])
+    expect(resolveCmsBreadcrumbs('/settings/locales')).toEqual([
+      { label: '网站设置' },
+      { label: '语言支持' },
+    ])
+  })
 })

@@ -5,23 +5,44 @@ import type {ManagedSiteSettings,CollectionDefinition,FieldDefinition} from '@ol
 import {loadSiteModel} from '@olps/render'
 import {api,ApiError} from '../cms-config-api'
 import {selectedDraftIdState,selectedSiteIdState} from '../workspaceSession'
-import {contentLocale} from '../cms-state'
+import {contentLocale,selectLocale as selectContentLocale} from '../cms-state'
 import OwnersPanel from '../components/OwnersPanel.vue'
 import {listCmsContent} from '../cms-config-api'
 import {createApiSourceReader} from '../editor/source-reader'
+import {filterLocaleOptions,localeOptionsExcluding,resolveLocaleOption,type LocaleOption} from '../locale-options'
 type Content={ref:'collection';meta:CollectionDefinition;locale:Record<string,unknown>}
 type Target={targetId:string;name:string;type:string;enabled:boolean}
 type AffectedObject = { ref: 'group' | 'item'; id: string }
 type AffectedLink = AffectedObject & { title: string; locale: string; collectionId: string }
 type CollectionImpact = { groupCount: number; itemCount: number; objects: AffectedObject[] }
+type LocaleRemovalImpact = { pageCount: number; collectionCount: number; groupCount: number; itemCount: number }
+type SupportedLocaleRow = { code: string; dir: 'ltr' | 'rtl'; name: string; isDefault: boolean }
 const route=useRoute(),section=computed(()=>String(route.params.section??'general')),settings=ref<ManagedSiteSettings|null>(null),revision=ref(''),busy=ref(false),error=ref(''),message=ref(''),localeCode=ref(''),localeDir=ref<'ltr'|'rtl'>('ltr'),collections=ref<Content[]>([]),editing=ref<Content|null>(null),contentRevision=ref(''),targets=ref<Target[]>([]),targetName=ref(''),targetType=ref('sftp'),targetId=ref<string|undefined>(),targetEnabled=ref(true),targetConfig=ref<Record<string,string>>({}),media=ref<Array<{mediaId:string;path:string}>>([])
-const titles:Record<string,string>={general:'常规设置',search:'搜索设置','content-types':'内容类型设置',targets:'发布目标',members:'网站成员'}
+const titles:Record<string,string>={general:'常规设置',social:'社交链接',locales:'语言支持',search:'搜索设置','content-types':'内容类型设置',targets:'发布目标',members:'网站成员'}
 const base=computed(()=>`/api/drafts/${encodeURIComponent(selectedDraftIdState.value)}`),siteBase=computed(()=>`/api/sites/${encodeURIComponent(selectedSiteIdState.value)}`)
 const transfer=computed(()=>['ftp','ftps','sftp'].includes(targetType.value))
 const targetFields=computed(()=>transfer.value?[{key:'host',label:'服务器地址'},{key:'port',label:'端口（选填）'},{key:'username',label:'登录账号'},{key:'password',label:'登录密码',secret:true},{key:'privateKey',label:'SSH 私钥（选填）',secret:true},{key:'root',label:'网站目录'},...(targetType.value==='sftp'?[{key:'hostKeySha256',label:'服务器 SHA-256 指纹'}]:[])]:[{key:'bucket',label:'存储桶名称'},{key:'region',label:'区域'},{key:'accessKeyId',label:'访问密钥编号',secret:true},{key:'secretAccessKey',label:'访问密钥',secret:true},{key:'endpoint',label:'服务地址（选填）'},{key:'prefix',label:'网站目录（选填）'},{key:'sessionToken',label:'临时授权令牌（选填）',secret:true}])
 const fieldTypes:Record<string,string>={text:'单行文字',richtext:'丰富文字',number:'数字',boolean:'开关',select:'选项',date:'日期',media:'单个媒体',mediaList:'多个媒体',link:'链接',table:'表格',reference:'关联内容'}
 const affectedLinks = ref<AffectedLink[]>([])
+const availableLocaleOptions=computed(()=>localeOptionsExcluding(settings.value?.locales.map(locale=>locale.code)??[]))
+const supportedLocaleRows=computed<SupportedLocaleRow[]>(()=>(settings.value?.locales??[]).map(locale=>{
+  const option=resolveLocaleOption(locale.code)
+  return {code:locale.code,dir:locale.dir,name:option.label,isDefault:locale.code===settings.value?.defaultLocale}
+}))
+const filteredLocaleOptions=ref<LocaleOption[]>([])
 let generation=0
+function syncLocaleFilter(query=''){filteredLocaleOptions.value=filterLocaleOptions(availableLocaleOptions.value,query)}
+function onLocaleDropdownVisible(open:boolean){if(open)syncLocaleFilter()}
+function selectAddLocale(code:string|null){
+  localeCode.value=code??''
+  const selected=availableLocaleOptions.value.find(option=>option.code===code)
+  if(selected)localeDir.value=selected.dir
+}
+function localeDirectionLabel(dir:'ltr'|'rtl'){return dir==='rtl'?'从右向左':'从左向右'}
+watch(availableLocaleOptions,(options)=>{
+  if(localeCode.value&&!options.some(option=>option.code===localeCode.value))localeCode.value=''
+  syncLocaleFilter()
+},{immediate:true})
 async function action(work: () => Promise<void>) {
   busy.value = true
   error.value = ''
@@ -36,8 +57,48 @@ async function action(work: () => Promise<void>) {
   }
 }
 async function load(){const current=++generation;if(!selectedDraftIdState.value){settings.value=null;return}const [config,list,assets,locations]=await Promise.all([api<{settings:ManagedSiteSettings;revision:string}>('GET',`${base.value}/settings`),listCmsContent<Content>(base.value,'collections',contentLocale.value),api<{media:Array<{media:{mediaId:string;path:string}}>} >('GET',`${base.value}/media`),selectedSiteIdState.value?api<{targets:Target[]}>('GET',`${siteBase.value}/deploy-targets`):Promise.resolve({targets:[]})]);if(current!==generation)return;settings.value=config.settings;revision.value=config.revision;collections.value=list;media.value=assets.media.map(item=>item.media);targets.value=locations.targets}
-async function save(){await action(async()=>{const result=await api<{revision:string}>('PUT',`${base.value}/settings`,{settings:settings.value},{headers:{'If-Match':revision.value}});revision.value=result.revision;message.value='网站设置已保存'})}
-async function addLocale(){await action(async()=>{await api('POST',`${base.value}/locales`,{code:localeCode.value,dir:localeDir.value},{headers:{'If-Match':revision.value}});localeCode.value='';await load();message.value='语言已经添加，内容可以开始翻译'})}
+async function saveSettings(doneMessage:string){
+  const result=await api<{revision:string}>('PUT',`${base.value}/settings`,{settings:settings.value},{headers:{'If-Match':revision.value}})
+  revision.value=result.revision
+  message.value=doneMessage
+}
+async function saveGeneral(){await action(async()=>{await saveSettings('常规设置已保存')})}
+async function saveSocial(){await action(async()=>{await saveSettings('社交链接已保存')})}
+async function saveLocales(){await action(async()=>{await saveSettings('语言设置已保存')})}
+async function saveSearch(){await action(async()=>{await saveSettings('搜索设置已保存')})}
+async function addLocale(){
+  if(!localeCode.value){error.value='请先选择要添加的语言';return}
+  await action(async()=>{
+    await api('POST',`${base.value}/locales`,{code:localeCode.value,dir:localeDir.value},{headers:{'If-Match':revision.value}})
+    localeCode.value=''
+    await load()
+    message.value='语言已经添加，内容可以开始翻译'
+  })
+}
+async function removeLocale(code:string){
+  if(!settings.value)return
+  if(code===settings.value.defaultLocale){error.value='默认语言不能移除';return}
+  let impact:LocaleRemovalImpact
+  busy.value=true
+  error.value=''
+  message.value=''
+  try{
+    impact=await api<LocaleRemovalImpact>('GET',`${base.value}/locales/${encodeURIComponent(code)}/impact`)
+  }catch(cause){
+    error.value=cause instanceof Error?cause.message:String(cause)
+    return
+  }finally{
+    busy.value=false
+  }
+  const confirmed=window.confirm(`移除「${resolveLocaleOption(code).zhName}」将删除该语言的全部内容副本（页面 ${impact.pageCount}、分组 ${impact.groupCount}、条目 ${impact.itemCount}），确认继续？`)
+  if(!confirmed)return
+  await action(async()=>{
+    await api('DELETE',`${base.value}/locales/${encodeURIComponent(code)}`,undefined,{headers:{'If-Match':revision.value}})
+    if(contentLocale.value===code)selectContentLocale(settings.value!.defaultLocale)
+    await load()
+    message.value='语言已经移除'
+  })
+}
 async function editCollection(content:Content){await action(async()=>{const result=await api<{content:Content;revision:string}>('GET',`${base.value}/content/collection/${content.meta.collectionId}?locale=${contentLocale.value}`);editing.value=result.content;contentRevision.value=result.revision})}
 async function saveCollection() {
   const content = editing.value
@@ -85,7 +146,7 @@ function editTarget(target?:Target){targetId.value=target?.targetId;targetName.v
 async function saveTarget(){await action(async()=>{const config:Record<string,unknown>=Object.fromEntries(Object.entries(targetConfig.value).filter(([,value])=>value!==''));if(config.port)config.port=Number(config.port);if(!targetId.value){if(transfer.value)config.root??='/';else config.prefix??=''}await api('POST',`${siteBase.value}/deploy-targets`,{...(targetId.value?{targetId:targetId.value}:{}),name:targetName.value,type:targetType.value,enabled:targetEnabled.value,config});editTarget();await load();message.value='发布目标已保存'})}
 async function testTarget(target:Target){await action(async()=>{const result=await api<{connected:boolean;error?:string}>('POST',`${siteBase.value}/deploy-targets/${target.targetId}/test`);if(!result.connected)throw new Error(result.error??'连接未完成，请检查目标设置');message.value='发布目标连接正常'})}
 async function deleteTarget(target:Target){await action(async()=>{await api('DELETE',`${siteBase.value}/deploy-targets/${target.targetId}`);await load();message.value='发布目标已删除'})}
-watch([selectedDraftIdState,selectedSiteIdState,contentLocale],()=>{editing.value=null;void action(load)},{immediate:true})
+watch([selectedDraftIdState,selectedSiteIdState,contentLocale,section],()=>{editing.value=null;void action(load)},{immediate:true})
 </script>
 <template>
   <section class="panel">
@@ -254,89 +315,148 @@ watch([selectedDraftIdState,selectedSiteIdState,contentLocale],()=>{editing.valu
       </el-form>
     </template>
 
-    <template v-else-if="settings">
-      <el-form label-position="top" class="settings-form" @submit.prevent="save">
-        <template v-if="section==='general'">
-          <el-form-item label="网站名称" required>
-            <el-input v-model="settings.siteName" required />
+    <template v-else-if="settings && section==='general'">
+      <el-form label-position="top" class="settings-form" @submit.prevent="saveGeneral">
+        <el-form-item label="网站名称" required>
+          <el-input v-model="settings.siteName" required />
+        </el-form-item>
+        <el-form-item label="网站网址">
+          <el-input v-model="settings.siteUrl" type="url" />
+        </el-form-item>
+        <el-form-item label="公司名称">
+          <el-input v-model="settings.company.name" />
+        </el-form-item>
+        <el-form-item label="公司地址">
+          <el-input v-model="settings.company.address" />
+        </el-form-item>
+        <el-form-item label="联系电话">
+          <el-input v-model="settings.company.phone" />
+        </el-form-item>
+        <el-form-item label="联系邮箱" required>
+          <el-input v-model="settings.company.email" type="email" required />
+        </el-form-item>
+        <el-form-item label="网站图标">
+          <el-select v-model="settings.iconMediaId" clearable placeholder="未选择图标" style="width:100%">
+            <el-option :value="null" label="未选择图标" />
+            <el-option
+              v-for="(item,index) in media"
+              :key="item.mediaId"
+              :value="item.mediaId"
+              :label="mediaTitle(item,index)"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="busy" native-type="submit">保存设置</el-button>
+        </el-form-item>
+      </el-form>
+    </template>
+
+    <template v-else-if="settings && section==='social'">
+      <el-form label-position="top" class="settings-form" @submit.prevent="saveSocial">
+        <div v-for="(link,index) in settings.socialLinks" :key="index" class="option-row">
+          <el-form-item label="平台名称" required>
+            <el-input v-model="link.platform" required />
           </el-form-item>
-          <el-form-item label="网站网址">
-            <el-input v-model="settings.siteUrl" type="url" />
+          <el-form-item label="平台网址" required>
+            <el-input v-model="link.url" type="url" required />
           </el-form-item>
-          <el-form-item label="公司名称">
-            <el-input v-model="settings.company.name" />
-          </el-form-item>
-          <el-form-item label="公司地址">
-            <el-input v-model="settings.company.address" />
-          </el-form-item>
-          <el-form-item label="联系电话">
-            <el-input v-model="settings.company.phone" />
-          </el-form-item>
-          <el-form-item label="联系邮箱" required>
-            <el-input v-model="settings.company.email" type="email" required />
-          </el-form-item>
-          <el-form-item label="网站图标">
-            <el-select v-model="settings.iconMediaId" clearable placeholder="未选择图标" style="width:100%">
-              <el-option :value="null" label="未选择图标" />
-              <el-option
-                v-for="(item,index) in media"
-                :key="item.mediaId"
-                :value="item.mediaId"
-                :label="mediaTitle(item,index)"
-              />
-            </el-select>
-          </el-form-item>
+          <el-button @click="settings.socialLinks.splice(index,1)">删除链接</el-button>
+        </div>
+        <el-button class="mb" @click="settings.socialLinks.push({platform:'',url:'https://'})">添加社交链接</el-button>
+        <el-form-item>
+          <el-button type="primary" :loading="busy" native-type="submit">保存社交链接</el-button>
+        </el-form-item>
+      </el-form>
+    </template>
+
+    <template v-else-if="settings && section==='locales'">
+      <section class="settings-form locale-section">
+        <h2>已支持的语言</h2>
+        <p>移除语言会删除该语言的全部内容副本。</p>
+        <el-table :data="supportedLocaleRows" style="width:100%">
+          <el-table-column label="语言" min-width="220">
+            <template #default="{ row }">{{ row.name }}</template>
+          </el-table-column>
+          <el-table-column label="代码" width="110" prop="code" />
+          <el-table-column label="文字方向" width="120">
+            <template #default="{ row }">{{ localeDirectionLabel(row.dir) }}</template>
+          </el-table-column>
+          <el-table-column label="默认" width="90">
+            <template #default="{ row }">{{ row.isDefault ? '是' : '' }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="120">
+            <template #default="{ row }">
+              <el-button
+                :disabled="busy || row.isDefault"
+                @click="removeLocale(row.code)"
+              >移除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-form label-position="top" class="add-locale-form" @submit.prevent="saveLocales">
           <el-form-item label="默认语言">
             <el-select v-model="settings.defaultLocale" style="width:100%">
               <el-option
                 v-for="locale in settings.locales"
                 :key="locale.code"
                 :value="locale.code"
-                :label="new Intl.DisplayNames(['zh-CN'],{type:'language'}).of(locale.code) ?? locale.code"
+                :label="resolveLocaleOption(locale.code).label"
               />
             </el-select>
           </el-form-item>
-          <h2>社交链接</h2>
-          <div v-for="(link,index) in settings.socialLinks" :key="index" class="option-row">
-            <el-form-item label="平台名称" required>
-              <el-input v-model="link.platform" required />
-            </el-form-item>
-            <el-form-item label="平台网址" required>
-              <el-input v-model="link.url" type="url" required />
-            </el-form-item>
-            <el-button @click="settings.socialLinks.splice(index,1)">删除链接</el-button>
-          </div>
-          <el-button class="mb" @click="settings.socialLinks.push({platform:'',url:'https://'})">添加社交链接</el-button>
-        </template>
-        <template v-else>
           <el-form-item>
-            <el-checkbox v-model="settings.search.allowIndexing">允许搜索引擎收录</el-checkbox>
+            <el-button type="primary" :loading="busy" native-type="submit">保存语言设置</el-button>
+          </el-form-item>
+        </el-form>
+        <el-form label-position="top" class="add-locale-form" @submit.prevent="addLocale">
+          <h3>添加语言</h3>
+          <p>添加语言将生成全部内容的语言副本和固定文字，翻译状态为待翻译。</p>
+          <el-form-item label="语言" required>
+            <el-select
+              :model-value="localeCode || undefined"
+              filterable
+              clearable
+              :filter-method="syncLocaleFilter"
+              placeholder="搜索中文名、英文名或语言代码"
+              style="width:100%"
+              @update:model-value="selectAddLocale"
+              @visible-change="onLocaleDropdownVisible"
+            >
+              <el-option
+                v-for="option in filteredLocaleOptions"
+                :key="option.code"
+                :value="option.code"
+                :label="option.label"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="文字方向">
+            <el-select v-model="localeDir" style="width:100%">
+              <el-option value="ltr" label="从左向右" />
+              <el-option value="rtl" label="从右向左" />
+            </el-select>
           </el-form-item>
           <el-form-item>
-            <el-checkbox v-model="settings.search.allowAiSearch">允许 AI 搜索服务访问</el-checkbox>
+            <el-button type="primary" :loading="busy" native-type="submit">添加语言</el-button>
           </el-form-item>
-          <el-form-item>
-            <el-checkbox v-model="settings.search.allowAiTraining">允许 AI 训练服务访问</el-checkbox>
-          </el-form-item>
-        </template>
+        </el-form>
+      </section>
+    </template>
+
+    <template v-else-if="settings && section==='search'">
+      <el-form label-position="top" class="settings-form" @submit.prevent="saveSearch">
+        <el-form-item>
+          <el-checkbox v-model="settings.search.allowIndexing">允许搜索引擎收录</el-checkbox>
+        </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="settings.search.allowAiSearch">允许 AI 搜索服务访问</el-checkbox>
+        </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="settings.search.allowAiTraining">允许 AI 训练服务访问</el-checkbox>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="busy" native-type="submit">保存设置</el-button>
-        </el-form-item>
-      </el-form>
-      <el-form v-if="section==='general'" label-position="top" class="settings-form" @submit.prevent="addLocale">
-        <h2>添加语言</h2>
-        <p>添加语言将生成全部内容的语言副本和固定文字，翻译状态为待翻译。</p>
-        <el-form-item label="语言代码" required>
-          <el-input v-model="localeCode" placeholder="例如 fr、ja、ar" required />
-        </el-form-item>
-        <el-form-item label="文字方向">
-          <el-select v-model="localeDir" style="width:100%">
-            <el-option value="ltr" label="从左向右" />
-            <el-option value="rtl" label="从右向左" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="busy" native-type="submit">添加语言</el-button>
         </el-form-item>
       </el-form>
     </template>
@@ -344,6 +464,8 @@ watch([selectedDraftIdState,selectedSiteIdState,contentLocale],()=>{editing.valu
 </template>
 <style scoped>
 .settings-form{max-width:760px;margin-top:24px}
+.locale-section{max-width:860px}
+.add-locale-form{margin-top:24px}
 .page-alert{margin-bottom:12px}
 .target-card,.field-card{margin:14px 0}
 .collection-actions,.row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}

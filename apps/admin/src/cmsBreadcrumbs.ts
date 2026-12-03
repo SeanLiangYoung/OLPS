@@ -31,6 +31,8 @@ const ROUTE_BREADCRUMBS: Array<{ match: (path: string) => boolean; items: CmsBre
   { match: (path) => path === '/integrations', items: [{ label: '数据与发布' }, { label: '营销连接' }] },
   { match: (path) => path === '/publish', items: [{ label: '数据与发布' }, { label: '发布记录与协作' }] },
   { match: (path) => path === '/settings/general' || path === '/settings', items: [{ label: '网站设置' }, { label: '常规设置' }] },
+  { match: (path) => path === '/settings/social', items: [{ label: '网站设置' }, { label: '社交链接' }] },
+  { match: (path) => path === '/settings/locales', items: [{ label: '网站设置' }, { label: '语言支持' }] },
   { match: (path) => path === '/settings/search', items: [{ label: '网站设置' }, { label: '搜索设置' }] },
   {
     match: (path) => path === '/settings/content-types',

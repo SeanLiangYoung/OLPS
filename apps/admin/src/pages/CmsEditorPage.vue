@@ -17,6 +17,7 @@ import { watchEditorJob } from '../editor/job-stream'
 import { translationSourceHash } from '../editor/translation'
 import { clearEditorResources,editorResourceRefreshDelay } from '../editor/resources'
 import { pageEditSnapshot,applySavedPageMetadata,protectPageUnload } from '../pageEditSession'
+import { localeDisplayName } from '../locale-options'
 import BlockOutline from '../editor/BlockOutline.vue'
 import FieldControl from '../editor/FieldControl.vue'
 import CmsFieldEditor from '../editor/CmsFieldEditor.vue'
@@ -354,7 +355,7 @@ async function generate(blockOnly:boolean):Promise<void>{
 }
 
 function confirmLeave():boolean{return !(dirty.value||saving.value||generating.value)||window.confirm('当前内容尚未保存完成，确认离开？')}
-function languageName(code:string):string{return new Intl.DisplayNames(['zh-CN'],{type:'language'}).of(code)??code}
+function languageName(code:string):string{return localeDisplayName(code)}
 function reload():void{if(!dirty.value||window.confirm('重新加载会替换当前输入，确认继续？'))void load()}
 onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate(confirmLeave)

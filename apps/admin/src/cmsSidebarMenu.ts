@@ -66,6 +66,8 @@ export const CMS_SIDEBAR_MENU: CmsSidebarMenuEntry[] = [
     title: '网站设置',
     children: [
       { index: '/settings/general', title: '常规设置' },
+      { index: '/settings/social', title: '社交链接' },
+      { index: '/settings/locales', title: '语言支持' },
       { index: '/settings/search', title: '搜索设置' },
       { index: '/settings/content-types', title: '内容类型设置' },
       { index: '/settings/targets', title: '发布目标' },
