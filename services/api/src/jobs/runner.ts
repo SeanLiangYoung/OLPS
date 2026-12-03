@@ -26,11 +26,13 @@ import { buildGeneratedLinkIndex } from './resolve-generated-links.js'
 import {
   BLOCK_GENERATION_SHAPE_REMINDER,
   LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
+  SEO_GENERATION_SHAPE_REMINDER,
   TRANSLATE_LOCALE_SHAPE_REMINDER,
   buildBlockPromptContext,
   buildGenerationLinkTargets,
   buildLocaleShellPromptContext,
   buildOutlinePromptContext,
+  buildSeoPromptContext,
   buildTranslatePromptContext,
   pageRoleFromContent,
   type BlockPromptField,
@@ -51,6 +53,7 @@ import {
   mediaGuidanceForPrompt,
 } from './generation-media-policy.js'
 import { runPageScore } from '../page-scoring/run-page-score.js'
+import { ensureFixedStringsTranslated } from './fixed-strings-translation.js'
 
 type Snapshot={content:ManagedContent;revision:string}
 type JobSnapshot={
@@ -60,7 +63,6 @@ type JobSnapshot={
   knowledgeAssets:KnowledgeAssetSnapshot[]
   /** 文档 → 关联 assetId，供按节点裁剪素材 */
   assetOwnership:Record<string,string[]>
-  strings?:{source:Record<string,unknown>;targetRevision:string|null;sourceRevision:string}
 }
 
 function readerFor(context:ContentContext){return {readText:async(file:string)=>(await context.workspace.readFile(file)).toString(),list:async(directory:string)=>{
@@ -83,23 +85,16 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
   if(old.rowCount){if(old.rows[0].request_hash!==hash)throw new ContentError('REVISION_CONFLICT');return {jobId:old.rows[0].job_id,type,status:old.rows[0].status}}
   const targets:Snapshot[]=[]
   if(input.target)targets.push(await readContent(context,input.target.ref,input.target.id,input.locale))
-  if(['revise_node','rewrite_block','translate_node','generate_seo'].includes(type)&&!input.target)throw new ContentError('VALIDATION_FAILED',{field:'target'})
+  if(['revise_node','rewrite_block','translate_node'].includes(type)&&!input.target)throw new ContentError('VALIDATION_FAILED',{field:'target'})
   if(type==='rewrite_block'&&!input.blockId)throw new ContentError('VALIDATION_FAILED',{field:'blockId'})
-  if(['translate_node','translate_site','translate_strings'].includes(type)&&!input.targetLocale)throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
+  if(['translate_node','translate_site'].includes(type)&&!input.targetLocale)throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
   if(type==='generate_node'&&!input.node)throw new ContentError('VALIDATION_FAILED',{field:'node'})
-  if((type==='generate_nodes'||type==='score_nodes')&&!input.nodes?.length)throw new ContentError('VALIDATION_FAILED',{field:'nodes'})
+  if((type==='generate_nodes'||type==='score_nodes'||type==='generate_seo')&&!input.nodes?.length)throw new ContentError('VALIDATION_FAILED',{field:'nodes'})
   const model=await loadSiteModel(readerFor(context))
   if(input.targetLocale&&!model.settings.locales.some(locale=>locale.code===input.targetLocale))throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
   if(type.startsWith('translate_')&&input.targetLocale===model.settings.defaultLocale)throw new ContentError('VALIDATION_FAILED',{field:'targetLocale'})
   const sourceLocale=type.startsWith('translate_')?model.settings.defaultLocale:input.locale
   if(type==='translate_node'&&input.target&&sourceLocale!==input.locale)targets[0]=await readContent(context,input.target.ref,input.target.id,sourceLocale)
-  let strings:JobSnapshot['strings']
-  if(type==='translate_strings'){
-    const sourceBytes=await context.workspace.readFile(`source/i18n/${sourceLocale}.json`)
-    const targetFile=`source/i18n/${input.targetLocale}.json`
-    const files=await context.workspace.listFiles('source/i18n')
-    strings={source:JSON.parse(sourceBytes.toString()),sourceRevision:createHash('sha256').update(sourceBytes).digest('hex'),targetRevision:files.includes(targetFile)?createHash('sha256').update(await context.workspace.readFile(targetFile)).digest('hex'):null}
-  }
   if(type==='translate_site'||type==='generate_legal_pages'){
     for(const page of model.pages){
       if(type==='generate_legal_pages'&&!['privacy','terms','cookies'].includes(String(page.meta.role)))continue
@@ -138,7 +133,6 @@ export async function submitCmsJob(context:ContentContext,type:CmsJobType,reques
       knowledge:loaded.knowledge,
       knowledgeAssets:loaded.knowledgeAssets,
       assetOwnership:loaded.assetOwnership,
-      ...(strings?{strings}:{}),
     }
     await client.query("INSERT INTO jobs(job_id,user_id,draft_id,site_id,type,status,request,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,NOW(),NOW())",[jobId,context.userId,context.draftId,siteId,type,snapshot])
     await client.query('INSERT INTO cms_job_requests VALUES($1,$2,$3,$4,$5)',[jobId,context.userId,type,idempotencyKey,hash])
@@ -277,23 +271,75 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
       await finishJob(context,jobId,{nodeIds:completedIds})
       return
     }
-    if(job.type==='translate_strings'){
-      await appendJobEvent(context.database,jobId,'job_started',{})
-      const source=snapshot.strings!.source as {strings:Record<string,string>}
-      if(!source)throw new ContentError('NOT_FOUND')
-      const result=await completeJson({system,user:JSON.stringify({...promptBase,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets,source,output:'{strings: {key: translated string}}'})})
-      const parsed=z.object({strings:z.record(z.string(),z.string())}).strict().parse(result)
-      if(Object.keys(source.strings).sort().join('\0')!==Object.keys(parsed.strings).sort().join('\0'))throw new ContentError('VALIDATION_FAILED')
-      await withContentTransaction(context,true,async(_client,backups)=>{
-        const file=`source/i18n/${input.targetLocale}.json`
-        const names=await context.workspace.listFiles('source/i18n')
-        const current=names.includes(file)?await context.workspace.readFile(file):null
-        const sourceBytes=await context.workspace.readFile(`source/i18n/${model.settings.defaultLocale}.json`)
-        if((current?createHash('sha256').update(current).digest('hex'):null)!==snapshot.strings!.targetRevision||createHash('sha256').update(sourceBytes).digest('hex')!==snapshot.strings!.sourceRevision)throw new ContentError('REVISION_CONFLICT')
-        backups.set(file,current)
-        await context.workspace.writeFile(file,Buffer.from(JSON.stringify({schemaVersion:1,strings:parsed.strings})))
-      })
-      await finishJob(context,jobId,{locale:input.targetLocale})
+    if(job.type==='generate_seo'){
+      const flatten=(nodes:GenerationNodeRequest[]):GenerationNodeRequest[]=>nodes.flatMap(node=>[node,...flatten(node.children??[])])
+      const requests=flatten(input.nodes!)
+      if(new Set(requests.map(node=>node.nodeId)).size!==requests.length)throw new ContentError('VALIDATION_FAILED',{field:'nodeId'})
+      await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:requests.length})
+      const completedIds:string[]=[]
+      const failures:Array<{nodeId:string;error:string}>=[]
+      const seoOutputSchema=z.object({
+        seo:z.object({
+          title:z.string().max(60),
+          description:z.string().max(160),
+          ogImage:z.object({mediaId:z.string()}).strict().nullable(),
+        }).strict(),
+      }).strict()
+      for(const node of requests){
+        await appendJobEvent(context.database,jobId,'node_started',{nodeId:node.nodeId})
+        try{
+          const existing=await readContent(context,node.ref,node.nodeId,input.locale)
+          const content=structuredClone(existing.content)
+          normalizeSpecialPageSlug(content)
+          const seoTitle=String(content.locale.title??'')
+          const seoBundle=await knowledgeFor(seoTitle,input.instruction??'')
+          const seoPrompt=buildSeoPromptContext({
+            locale:input.locale,
+            pageRole:pageRoleFromContent(content),
+            title:seoTitle,
+            ...(input.instruction!==undefined?{instruction:input.instruction}:{}),
+            company:model.settings.company,
+            knowledge:seoBundle.knowledge,
+            knowledgeAssets:seoBundle.knowledgeAssets,
+            localeContent:content.locale,
+          })
+          let seoResult=seoOutputSchema.safeParse(await completeJson({system,user:JSON.stringify(seoPrompt)}))
+          if(!seoResult.success){
+            seoResult=seoOutputSchema.safeParse(await completeJson({system,user:JSON.stringify({
+              ...seoPrompt,
+              previousErrors:seoResult.error.issues,
+              reminder:SEO_GENERATION_SHAPE_REMINDER,
+            })}))
+            if(!seoResult.success){
+              throw new ContentError('VALIDATION_FAILED',{
+                field:'seo',
+                issues:seoResult.error.issues,
+                error:'搜索引擎信息格式无效',
+              })
+            }
+          }
+          content.locale.seo=seoResult.data.seo
+          await validateGeneratedContent(content,reader,model.appearance.themeId,pluginIds)
+          await persistGeneratedNode(context,{
+            jobId,
+            siteId,
+            content,
+            revision:existing.revision,
+          })
+          completedIds.push(node.nodeId)
+        }catch(error){
+          const failedPayload=failure(error)
+          failures.push({nodeId:node.nodeId,error:failedPayload.error})
+          await appendJobEvent(context.database,jobId,'node_failed',{nodeId:node.nodeId,...failedPayload})
+        }
+      }
+      if(failures.length){
+        throw new ContentError('VALIDATION_FAILED',{
+          error:failures.map(entry=>entry.error).join('；'),
+          failures,
+        })
+      }
+      await finishJob(context,jobId,{nodeIds:completedIds})
       return
     }
     const prepared:Array<{content:ManagedContent;revision:string|null}>=[]
@@ -327,9 +373,33 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
     for(const target of snapshot.targets){
       pending.push(target)
     }
-    if(!pending.length&&job.type==='translate_site'){await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:0});await finishJob(context,jobId,{nodeIds:[]});return}
+    if(!pending.length&&job.type==='translate_site'){
+      await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:0})
+      const emptyStringsResult=await ensureFixedStringsTranslated({
+        context,
+        defaultLocale:model.settings.defaultLocale,
+        targetLocale:input.targetLocale!,
+        instruction:input.instruction,
+        system,
+        promptExtra:{...promptBase,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets},
+      })
+      await appendJobEvent(context.database,jobId,'fixed_strings_checked',{result:emptyStringsResult})
+      await finishJob(context,jobId,{nodeIds:[]})
+      return
+    }
     if(!pending.length)throw new ContentError('VALIDATION_FAILED',{field:'target'})
     await appendJobEvent(context.database,jobId,'job_started',{nodeTotal:pending.length})
+    if(job.type==='translate_node'||job.type==='translate_site'){
+      const stringsResult=await ensureFixedStringsTranslated({
+        context,
+        defaultLocale:model.settings.defaultLocale,
+        targetLocale:input.targetLocale!,
+        instruction:input.instruction,
+        system,
+        promptExtra:{...promptBase,knowledge:snapshot.knowledge,knowledgeAssets:snapshot.knowledgeAssets},
+      })
+      await appendJobEvent(context.database,jobId,'fixed_strings_checked',{result:stringsResult})
+    }
     let failed=false
     for(const target of pending){
       const id=nodeId(target.content)
@@ -370,8 +440,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
             }
           }
           content.locale=localeResult.data.locale
-          ensureLocaleSchemaVersion(content.locale)
-          if(content.locale.locale!==input.locale)throw new ContentError('VALIDATION_FAILED',{field:'locale'})
+          ensureLocaleSchemaVersion(content.locale,input.locale)
           content.locale.blocks=[]
           normalizeSpecialPageSlug(content)
         }
@@ -401,11 +470,6 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
           const rewritten=z.object({props:z.record(z.string(),z.unknown()),children:z.array(z.unknown())}).strict().parse(output)
           block.props=finalizeGeneratedBlockProps(rewritten.props,fields,linkIndex)
           assertGenerationMediaRefs(block.props,fields,new Set(rewriteBundle.knowledgeAssets.map(asset=>asset.assetId)))
-        }else if(job.type==='generate_seo'){
-          const seoTitle=String(content.locale.title??'')
-          const seoBundle=await knowledgeFor(seoTitle,input.instruction??'')
-          const output=await completeJson({system,user:JSON.stringify({...promptBase,knowledge:seoBundle.knowledge,knowledgeAssets:seoBundle.knowledgeAssets,content,output:'{seo:{title,description,ogImage:null|{mediaId}}}'})})
-          content.locale.seo=z.object({seo:z.object({title:z.string().max(60),description:z.string().max(160),ogImage:z.object({mediaId:z.string()}).strict().nullable()}).strict()}).strict().parse(output).seo
         }else if(job.type==='translate_node'||job.type==='translate_site'){
           const localeShellSchema=z.object({locale:z.record(z.string(),z.unknown())}).strict()
           const translatePrompt=buildTranslatePromptContext({
@@ -431,10 +495,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
             }
           }
           const translated=translateResult.data.locale
-          ensureLocaleSchemaVersion(translated)
-          if(translated.locale!==input.targetLocale){
-            throw new ContentError('VALIDATION_FAILED',{field:'locale',error:`翻译结果语言为 ${String(translated.locale)}，期望 ${input.targetLocale}`})
-          }
+          ensureLocaleSchemaVersion(translated,input.targetLocale!)
           const identity=(blocks:BlockNode[]):unknown=>blocks.map(block=>({id:block.id,type:block.type,children:identity(block.children)}))
           if(canonical(identity(content.locale.blocks as BlockNode[]))!==canonical(identity(translated.blocks as BlockNode[]))){
             throw new ContentError('VALIDATION_FAILED',{field:'blocks',error:'翻译结果改变了区块 id/type/children 结构'})
@@ -540,7 +601,7 @@ export async function runCmsJob(context:ContentContext,jobId:string):Promise<voi
         const siteId=String(job.site_id)
         const promoted=await promoteKnowledgeAssets(context,siteId,content)
         await validateGeneratedContent(promoted,reader,model.appearance.themeId,pluginIds)
-        if(job.type==='generate_nodes'){
+        if(job.type==='generate_nodes'||job.type==='translate_site'){
           await persistGeneratedNode(context,{
             jobId,
             siteId,

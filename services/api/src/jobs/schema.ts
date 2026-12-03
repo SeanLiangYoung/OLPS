@@ -1,11 +1,16 @@
 import { z } from 'zod'
 import { assertValidSchema, type BlockNode } from '@olps/domain'
-import { collectionListSourceError, loadBlockRegistry, validateBlockProps } from '@olps/render'
+import {
+  collectionListSourceError,
+  loadBlockRegistry,
+  repairCollectionListSource,
+  validateBlockProps,
+} from '@olps/render'
 import type { ManagedContent } from '../content-sandbox.js'
 import { ContentError } from '../content-sandbox.js'
 import type { SourceReader } from '@olps/render'
 
-export const jobTypes=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','translate_strings','generate_seo','score_nodes'] as const
+export const jobTypes=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','generate_seo','score_nodes'] as const
 export type CmsJobType=typeof jobTypes[number]
 const ref=z.enum(['page','collection','group','item'])
 export type GenerationNodeRequest={nodeId:string;ref:ContentKind;collectionId?:string;title:string;requirements:string;meta?:Record<string,unknown>;children?:GenerationNodeRequest[]}
@@ -46,6 +51,7 @@ export async function validateGeneratedContent(content:ManagedContent,reader:Sou
     }
   }
   const blocks=content.locale.blocks as BlockNode[]
+  repairCollectionListSource(content.ref,blocks,content.collectionId)
   walk(blocks)
   const sourceError=collectionListSourceError(content.ref,blocks)
   if(sourceError)throw new ContentError('VALIDATION_FAILED',{field:'blocks',reason:sourceError,error:sourceError})

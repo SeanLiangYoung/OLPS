@@ -70,6 +70,13 @@ export const TRANSLATE_LOCALE_OUTPUT =
 export const TRANSLATE_LOCALE_SHAPE_REMINDER =
   '上一次输出不是 {locale:...} 形状。本次顶层只能包含 locale（值为完整语言文件对象），禁止把 title、slug、blocks、seo 放在顶层，禁止返回 ref、meta。'
 
+/** 搜索引擎信息：只返回单个节点的 seo 对象 */
+export const SEO_GENERATION_OUTPUT =
+  '顶层只能是 {seo:{title,description,ogImage}}。title 最多 60 字符，description 最多 160 字符，ogImage 为 null 或 {mediaId}。禁止返回 pages、nodes、blocks、locale、ref、meta、整站结构或其他字段。'
+
+export const SEO_GENERATION_SHAPE_REMINDER =
+  '上一次输出不是 {seo:...} 形状。本次顶层只能包含 seo（含 title、description、ogImage），禁止返回 pages、nodes、blocks、locale、ref、meta。'
+
 function fieldsNeedLink(fields: Array<{ type: string }>): boolean {
   return fields.some((field) => field.type === 'link')
 }
@@ -173,6 +180,31 @@ export function buildTranslatePromptContext(input: {
     knowledgeAssets: input.knowledgeAssets,
     output: TRANSLATE_LOCALE_OUTPUT,
   }
+}
+
+/** 组装搜索引擎信息调用的精简上下文（当前节点 locale，不含整棵 nodes / 区块目录） */
+export function buildSeoPromptContext(input: {
+  locale: string
+  pageRole: string | null
+  title: string
+  instruction?: string
+  company: { name: string; address: string; phone: string; email: string }
+  knowledge: GenerationKnowledgeDocument[]
+  knowledgeAssets: GenerationKnowledgeAsset[]
+  localeContent: Record<string, unknown>
+}): Record<string, unknown> {
+  const context: Record<string, unknown> = {
+    locale: input.locale,
+    pageRole: input.pageRole,
+    title: input.title,
+    company: input.company,
+    knowledge: input.knowledge,
+    knowledgeAssets: input.knowledgeAssets,
+    localeContent: input.localeContent,
+    output: SEO_GENERATION_OUTPUT,
+  }
+  if (input.instruction !== undefined) context.instruction = input.instruction
+  return context
 }
 
 /** 从站点模型收集当前 locale 下可供 internal link 引用的目标 */

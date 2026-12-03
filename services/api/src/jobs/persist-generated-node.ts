@@ -7,7 +7,7 @@ export function contentNodeId(content: ManagedContent): string {
   return String(content.meta[`${content.ref}Id`])
 }
 
-/** 单个生成成功节点：提升知识库素材 → 写入草稿 → 发出 node_completed */
+/** 单个节点成功后立即：提升知识库素材 → 写入草稿 → 发出 node_completed（generate_nodes / translate_site） */
 export async function persistGeneratedNode(
   context: ContentContext,
   input: {

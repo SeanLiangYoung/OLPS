@@ -4,11 +4,14 @@ import {
   LOCALE_SHELL_GENERATION_OUTPUT,
   LOCALE_SHELL_GENERATION_SHAPE_REMINDER,
   OUTLINE_GENERATION_OUTPUT,
+  SEO_GENERATION_OUTPUT,
+  SEO_GENERATION_SHAPE_REMINDER,
   TRANSLATE_LOCALE_OUTPUT,
   TRANSLATE_LOCALE_SHAPE_REMINDER,
   buildBlockPromptContext,
   buildLocaleShellPromptContext,
   buildOutlinePromptContext,
+  buildSeoPromptContext,
   buildTranslatePromptContext,
   type GenerationLinkTarget,
   type GenerationKnowledgeAsset,
@@ -322,5 +325,75 @@ describe('buildLocaleShellPromptContext', () => {
     expect(TRANSLATE_LOCALE_OUTPUT).toMatch(/meta/)
     expect(TRANSLATE_LOCALE_SHAPE_REMINDER).toMatch(/locale/)
     expect(TRANSLATE_LOCALE_SHAPE_REMINDER).toMatch(/title/)
+  })
+})
+
+describe('buildSeoPromptContext', () => {
+  it('只保留当前节点 seo 所需字段，不含 request.nodes / blocks 目录 / plugins', () => {
+    const localeContent = {
+      schemaVersion: 1,
+      locale: 'en',
+      slug: 'about',
+      title: 'About',
+      summary: 'Company profile',
+      cover: null,
+      seo: { title: 'About', description: '', ogImage: null },
+      blocks: [{ id: 'b1', type: 'core/richtext', props: { content: 'About us' }, children: [] }],
+      sourceHash: null,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const company = { name: 'Acme' }
+    const context = buildSeoPromptContext({
+      locale: 'en',
+      pageRole: null,
+      title: 'About',
+      instruction: 'Emphasize industrial pumps',
+      company,
+      knowledge,
+      knowledgeAssets,
+      localeContent,
+    })
+
+    expect(context).toEqual({
+      locale: 'en',
+      pageRole: null,
+      title: 'About',
+      instruction: 'Emphasize industrial pumps',
+      company,
+      knowledge,
+      knowledgeAssets,
+      localeContent,
+      output: SEO_GENERATION_OUTPUT,
+    })
+    expect(context).not.toHaveProperty('request')
+    expect(context).not.toHaveProperty('nodes')
+    expect(context).not.toHaveProperty('blocks')
+    expect(context).not.toHaveProperty('plugins')
+    expect(context).not.toHaveProperty('connectors')
+    expect(context).not.toHaveProperty('content')
+    expect(context).not.toHaveProperty('meta')
+    expect(context).not.toHaveProperty('ref')
+    expect(SEO_GENERATION_OUTPUT).toMatch(/seo/)
+    expect(SEO_GENERATION_OUTPUT).toMatch(/title/)
+    expect(SEO_GENERATION_OUTPUT).toMatch(/description/)
+    expect(SEO_GENERATION_OUTPUT).toMatch(/ogImage/)
+    expect(SEO_GENERATION_OUTPUT).toMatch(/禁止/)
+    expect(SEO_GENERATION_OUTPUT).toMatch(/pages/)
+    expect(SEO_GENERATION_SHAPE_REMINDER).toMatch(/seo/)
+    expect(SEO_GENERATION_SHAPE_REMINDER).toMatch(/pages/)
+  })
+
+  it('无 instruction 时不写入 instruction 字段', () => {
+    const context = buildSeoPromptContext({
+      locale: 'zh-CN',
+      pageRole: 'home',
+      title: '首页',
+      company: { name: '示例公司' },
+      knowledge: [],
+      knowledgeAssets: [],
+      localeContent: { title: '首页', summary: '', seo: { title: '首页', description: '', ogImage: null } },
+    })
+    expect(context).not.toHaveProperty('instruction')
+    expect(context.pageRole).toBe('home')
   })
 })

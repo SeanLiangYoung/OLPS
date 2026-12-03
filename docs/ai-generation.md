@@ -14,10 +14,9 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 | 按指令修改 | `revise_node` | 对象、修改指令 | 修改后的区块树；指令没有涉及的区块保持原样 |
 | 重写单个区块 | `rewrite_block` | 对象、区块 ID、修改指令 | 只替换这个区块的 `props` |
 | 法律页面 | `generate_legal_pages` | 公司信息、已启用的连接器和插件、语言 | 隐私政策、服务条款、Cookie 政策的区块树 |
-| 单页翻译 | `translate_node` | 对象、目标语言 | 目标语言文件，写入 `sourceHash` |
-| 整站翻译 | `translate_site` | 目标语言、范围（全部或只处理需要更新的） | 批量翻译结果 |
-| 固定文字翻译 | `translate_strings` | 目标语言 | `source/i18n/<locale>.json` |
-| 搜索引擎信息 | `generate_seo` | 对象 | 搜索结果标题和摘要 |
+| 单页翻译 | `translate_node` | 对象、目标语言 | 先按需补全目标语言固定文字，再写入该对象目标语言文件与 `sourceHash` |
+| 整站翻译 | `translate_site` | 目标语言、范围（全部或只处理需要更新的） | 先按需补全目标语言固定文字，再逐节点写入目标语言文件；每节点成功后立即写入 |
+| 搜索引擎信息 | `generate_seo` | 与 `score_nodes` 相同：勾选的已有内容节点树（`nodes` + `draftId` + `locale`），可选统一要求 | 逐节点更新搜索结果标题与摘要；每节点成功后立即写入；缺失内容或生成失败为 `node_failed`，有失败则父 Job `failed` |
 | 生成评分报告 | `score_nodes` | 与 `generate_nodes` 相同的节点树（`nodes` + `draftId` + `locale`） | 对每个已有内容节点强制写入 `manual_rescore` 评分报告；缺失内容为 `node_failed`，有失败则父 Job `failed` |
 
 ## 2. 区块输出
@@ -25,7 +24,7 @@ AI 在固定流程里生成和修改内容，结果写入当前草稿，并在�
 - AI 收到的区块目录来自当前主题和已启用插件：每个区块的类型名、名称、说明、字段定义。
 - 模型分工：区块大纲调用使用 `AI_OUTLINE_MODEL`（未设置时回退 `AI_MODEL`）；单个区块的 `props` 与其余生成调用使用 `AI_MODEL`。配置见 [model-defaults.md](model-defaults.md)。
 - 新建内容（`generate_node` 且草稿中尚无该对象）先生成语言空壳：模型只返回 `{locale:...}`，禁止回传 `ref` / `meta`；形状不对时带 reminder 再生成一次。
-- 翻译（`translate_node` / `translate_site`）同样要求顶层 `{locale:...}`（值为完整目标语言文件）；提示词只注入源语言文件。若模型直接返回语言文件本体，服务端先归一成 `{locale:...}`；仍不通过时带 reminder 再生成一次。校验区块树 id/type/children 与源语言一致后，按源语言文件骨架合并译文：只保留区块字段定义内的 props，媒体与链接沿用源语言；`translate_site` 单个节点失败时继续处理后续节点，已成功节点写入草稿。
+- 翻译（`translate_node` / `translate_site`）开始后先检查目标语言固定文字：主题/插件已有原生译文且键齐全则跳过；否则调用模型写入 `source/i18n/<targetLocale>.json`，并发出 `fixed_strings_checked`（`result` 为 `translated` 或 `skipped`）。随后翻译内容节点，要求顶层 `{locale:...}`（值为完整目标语言文件）；提示词只注入源语言文件。若模型直接返回语言文件本体，服务端先归一成 `{locale:...}`；仍不通过时带 reminder 再生成一次。校验区块树 id/type/children 与源语言一致后，按源语言文件骨架合并译文：只保留区块字段定义内的 props，媒体与链接沿用源语言；`translate_site` 单个节点失败时继续处理后续节点，已成功节点立即写入草稿。
 - 生成页面区块分两步：
   1. 第一步输出区块大纲（区块类型和每个区块的内容要点），使用 `AI_OUTLINE_MODEL`。
   2. 第二步按大纲逐个生成区块的 `props`（使用 `AI_MODEL`）。每生成完一个区块就推送给前端，所以区块在画布上逐个出现。
@@ -84,9 +83,10 @@ sequenceDiagram
 - Job 在 API 进程内的后台任务中执行，记录在 `jobs` 表，进度事件记录在 `job_events` 表。
 - 前端通过 `GET /api/jobs/:jobId/events`（Hono `streamSSE`）接收进度。连接断开后重新连接，从最后收到的事件继续。
 - `job_started` 的 payload 含 `nodeTotal`（本 Job 待处理节点数）。事件类型含 `node_skipped`（payload：`nodeId`、`reason`）。
-- `generate_nodes`：每个节点在生成与校验成功后立即写入草稿并发出 `node_completed`，不等待整批结束；进程中断时已发出 `node_completed` 的节点保留在磁盘。生成、提升素材或写入失败记为 `node_failed` 并继续后续节点。若存在失败节点，父 Job 仍为 `failed`；成功节点保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
+- `generate_nodes` / `translate_site`：每个节点在生成或翻译与校验成功后立即写入草稿并发出 `node_completed`，不等待整批结束；进程中断时已发出 `node_completed` 的节点保留在磁盘。生成、翻译、提升素材或写入失败记为 `node_failed` 并继续后续节点。若存在失败节点，父 Job 仍为 `failed`；成功节点保持已写入。前端在「有成功或跳过、同时有失败」时显示部分完成。
 - `score_nodes`：按节点树 flatten 后逐个 `runPageScore(trigger=manual_rescore)`；SSE 含 `node_started` / `node_completed` / `node_failed`。内容 `NOT_FOUND` 或评分失败记为节点失败，`node_failed.error` 为真实原因；有失败则父 Job `failed`（`details.failures` 含各节点错误），已完成节点的报告保留。
-- 生成、修改、翻译任务写入时持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。`generate_nodes` 按节点短锁写入（每次 persist 取锁），模型调用期间不持锁。
+- `generate_seo`：按勾选节点树 flatten 后逐个生成并写入 `seo`；SSE 与 `score_nodes` 相同。单节点成功后立即写入草稿；有失败则父 Job `failed`，已成功节点保留。
+- 生成、修改、翻译任务写入时持有草稿写入锁的规则与页面编辑相同，见 [site-collaboration.md](site-collaboration.md)。`generate_nodes` / `translate_site` 按节点短锁写入（每次 persist 取锁），模型调用期间不持锁。
 - Job 与 SSE 的状态和事件类型见 [design/state-models.md](design/state-models.md)，请求响应见 [design/api-conventions.md](design/api-conventions.md)。
 
 ## 5. 写作规则
@@ -109,4 +109,4 @@ sequenceDiagram
 
 ## 7. 失败处理
 
-模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者二次校验仍不通过时，直接报错。单节点 Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。`generate_nodes` 下单个节点的生成、提升素材或写入失败时，已发出 `node_completed` 的其他节点保留，父 Job 为 `failed`。目标在磁盘上不存在时，Job 失败（`NOT_FOUND`），不在本 Job 内新建。
+模型调用失败、输出被截断、输出不是 JSON 对象、缺少字段或者二次校验仍不通过时，直接报错。单节点 Job 标为 `failed`，草稿内容保持原样，不使用模板顶替。`generate_nodes` / `translate_site` 下单个节点的生成、翻译、提升素材或写入失败时，已发出 `node_completed` 的其他节点保留，父 Job 为 `failed`。`generate_nodes` 目标在磁盘上不存在时，Job 失败（`NOT_FOUND`），不在本 Job 内新建。

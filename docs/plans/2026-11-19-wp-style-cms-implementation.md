@@ -391,7 +391,7 @@ flowchart TD
 | `src/jobs/runner.ts`（由 `collaboration-jobs.ts` 改写） | `POST /api/jobs/:type` 创建 Job 并在后台执行；持有草稿写入锁；写入 `job_events` |
 | `src/jobs/events.ts`（新增） | `GET /api/jobs/:jobId/events`，Hono `streamSSE`，按 `Last-Event-ID` 继续 |
 | `src/jobs/block-catalog-prompt.ts`（新增） | 把区块目录写进提示词 |
-| `src/jobs/*.ts`（新增） | `propose_site_structure`、`generate_nodes`、`generate_node`、`revise_node`、`rewrite_block`、`generate_legal_pages`、`translate_node`、`translate_site`、`translate_strings`、`generate_seo`；从草稿所属网站读取知识库，规则见 [ai-generation.md](../ai-generation.md) |
+| `src/jobs/*.ts`（新增） | `propose_site_structure`、`generate_nodes`、`generate_node`、`revise_node`、`rewrite_block`、`generate_legal_pages`、`translate_node`、`translate_site`、`generate_seo`；翻译任务内按需补全固定文字；从草稿所属网站读取知识库，规则见 [ai-generation.md](../ai-generation.md) |
 | `src/ai-client.ts` | 每次调用输出一个 JSON 对象；用 `ajv` 校验 |
 
 ### 5.7 询盘、报告、营销集成
