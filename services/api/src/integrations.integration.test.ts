@@ -9,7 +9,7 @@ import { migrateCmsSchema } from './cms-schema.js'
 import { createUnpublishedSite } from './site-lifecycle.js'
 import { initializeCmsSite } from './cms-sites.js'
 import { createIntegrationSchema } from './integration-schema.js'
-import { addSiteLocale } from './locale-routes.js'
+import { addSiteLocale, removeSiteLocale, siteLocaleRemovalImpact } from './locale-routes.js'
 import {createContent,saveContent} from './content-sandbox.js'
 import {buildSite} from '@olps/site-builder'
 import {Hono} from 'hono'
@@ -66,6 +66,16 @@ it('真实数据库验证OAuth状态绑定、一次消费、过期和五种公�
     expect((await workspace.listFiles('source')).some(file=>file.endsWith('/de.json'))).toBe(false)
     expect((await client.query("SELECT 1 FROM pages WHERE locale='de'")).rowCount).toBe(0)
     await client.query('ALTER TABLE collection_indexes DROP CONSTRAINT reject_test_locale')
+    expect(await siteLocaleRemovalImpact(context, 'fr')).toEqual({ pageCount: 8, collectionCount: 3, groupCount: 1, itemCount: 1 })
+    await expect(removeSiteLocale(context, 'en')).rejects.toThrow('VALIDATION_FAILED')
+    const removed = await removeSiteLocale(context, 'fr')
+    expect(removed.removed).toEqual({ pageCount: 8, collectionCount: 3, groupCount: 1, itemCount: 1 })
+    expect(JSON.parse((await workspace.readFile('source/site-settings.json')).toString()).locales).not.toContainEqual({ code: 'fr', dir: 'ltr' })
+    expect((await workspace.listFiles('source')).some(file => file.endsWith('/fr.json'))).toBe(false)
+    expect((await client.query("SELECT 1 FROM pages WHERE locale='fr'")).rowCount).toBe(0)
+    expect((await client.query("SELECT 1 FROM collection_groups WHERE locale='fr'")).rowCount).toBe(0)
+    expect((await client.query("SELECT 1 FROM collection_items WHERE locale='fr'")).rowCount).toBe(0)
+    await expect(siteLocaleRemovalImpact(context, 'fr')).rejects.toThrow('NOT_FOUND')
     const sessionId = randomUUID()
     await client.query("INSERT INTO sessions(session_id,user_id,token_hash,expires_at,created_at) VALUES($1,'owner',$2,NOW()+INTERVAL '1 hour',NOW())", [sessionId, createHash('sha256').update(randomBytes(32)).digest('hex')])
     const verifier = randomBytes(32).toString('base64url')

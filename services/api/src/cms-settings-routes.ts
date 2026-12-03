@@ -37,7 +37,7 @@ async function saveConfig(c: Context, file: string, schema: SchemaName, value: u
         const current = JSON.parse(before.toString('utf8')) as ManagedSiteSettings
         const next = value as ManagedSiteSettings
         if (!isDeepStrictEqual(current.locales, next.locales)) {
-          throw new ContentError('VALIDATION_FAILED', { field: 'locales', reason: '请通过语言设置新增语言，以同时创建完整的网站内容' })
+          throw new ContentError('VALIDATION_FAILED', { field: 'locales', reason: '请通过语言设置添加或移除语言，以同步更新网站内容' })
         }
       }
       const bytes = Buffer.from(`${JSON.stringify(value, null, 2)}\n`)
