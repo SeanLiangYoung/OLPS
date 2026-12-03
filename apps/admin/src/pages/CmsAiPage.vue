@@ -4,9 +4,13 @@ import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { api, getAccessToken } from '../api'
 import { selectedSiteIdState, selectedDraftIdState } from '../workspaceSession'
 import { contentLocale } from '../cms-state'
+import { localeDisplayName } from '../locale-options'
 import {
+  contentSelectionOperations,
   filterSelectedGenerationNodes,
+  generationJobLabel,
   generationLabels,
+  generationNodesFromContents,
   slugFromPageTitle,
   structureOperations,
   type GenerationNode,
@@ -40,10 +44,11 @@ type Content = {
     title: string
     blocks?: Array<{ id: string; type: string; props: Record<string, unknown>; children: unknown[] }>
   }
+  collectionId?: string
 }
 type Job = {
   jobId: string
-  type: GenerationType
+  type: string
   status: string
   result?: { nodes?: GenerationNode[]; nodeIds?: string[] }
   error?: unknown
@@ -70,6 +75,8 @@ const title = ref('')
 const createPageNodeId = ref(crypto.randomUUID())
 const targetLocale = ref('zh-CN')
 const scope = ref<'all' | 'outdated'>('all')
+const siteLocales = ref<Array<{ code: string }>>([])
+const localesLoading = ref(false)
 const contents = ref<Content[]>([])
 const nodes = ref<GenerationNode[]>([])
 const contentScores = ref<Record<string, GenerationTreeScoreSummary>>({})
@@ -77,6 +84,17 @@ const selectedTarget = ref('')
 const selectedBlock = ref('')
 /** 各「处理内容」独立表单，切换时互不影响 */
 const formSnapshots = new Map<GenerationType, OperationFormSnapshot>()
+const translateLocaleOptions = computed(() =>
+  siteLocales.value.map((locale) => ({
+    code: locale.code,
+    label: localeDisplayName(locale.code),
+  })),
+)
+/** 同一草稿的语言列表请求去重，切换到翻译操作时可复用进行中的请求 */
+let localesLoadedForDraft = ''
+let localesInFlight: Promise<void> | null = null
+let localesInFlightDraft = ''
+let localesInFlightGeneration = 0
 const job = ref<Job | null>(null)
 const error = ref('')
 const message = ref('')
@@ -138,6 +156,7 @@ const extractingBasic = computed(() => operation.value === 'extract_basic_info')
 const proposingStructure = computed(() => operation.value === 'propose_site_structure')
 const generatingNodes = computed(() => operation.value === 'generate_nodes')
 const scoringNodes = computed(() => operation.value === 'score_nodes')
+const generatingSeo = computed(() => operation.value === 'generate_seo')
 const creatingPage = computed(() => operation.value === 'generate_node')
 const hideGenerationForm = computed(() => generatingNodes.value || scoringNodes.value)
 const showInstruction = computed(
@@ -156,6 +175,12 @@ const jobClosable = computed(
   () => !!job.value && ['completed', 'failed'].includes(job.value.status),
 )
 const showStructure = computed(() => structureOperations.has(operation.value))
+/** 搜索引擎信息：勾选已有内容，交互与评分报告一致 */
+const showContentSelection = computed(() => contentSelectionOperations.has(operation.value))
+const seoNodes = computed(() => generationNodesFromContents(contents.value))
+const progressTreeNodes = computed(() =>
+  generatingSeo.value || job.value?.type === 'generate_seo' ? seoNodes.value : nodes.value,
+)
 /** 当前处理内容对应的任务仍在进行中（不含已完成/失败） */
 const jobRunning = computed(
   () =>
@@ -165,9 +190,10 @@ const jobRunning = computed(
       !jobDismissed.value &&
       !['completed', 'failed'].includes(job.value.status)),
 )
-/** 批量生成或评分报告进行中：整页只保留进度条 */
+/** 批量生成、评分报告或搜索引擎信息进行中：整页只保留进度条 */
 const batchGenerationFocus = computed(
-  () => (generatingNodes.value || scoringNodes.value) && jobRunning.value,
+  () =>
+    (generatingNodes.value || scoringNodes.value || generatingSeo.value) && jobRunning.value,
 )
 /** 创建新页面：开始后表单换成进度条，直到关闭进度 */
 const createPageFocus = computed(
@@ -191,7 +217,7 @@ const active = computed(
     (!!job.value && !['completed', 'failed'].includes(job.value.status)),
 )
 const targetRequired = computed(() =>
-  ['revise_node', 'rewrite_block', 'translate_node', 'generate_seo'].includes(operation.value),
+  ['revise_node', 'rewrite_block', 'translate_node'].includes(operation.value),
 )
 const translating = computed(() => operation.value.startsWith('translate_'))
 const requiredFieldsReady = computed(() => {
@@ -203,6 +229,9 @@ const requiredFieldsReady = computed(() => {
     operation.value === 'score_nodes' &&
     (!nodes.value.length || selectedNodeIds.value.length === 0)
   ) {
+    return false
+  }
+  if (generatingSeo.value && (!seoNodes.value.length || selectedNodeIds.value.length === 0)) {
     return false
   }
   return true
@@ -255,12 +284,73 @@ function syncTargetSelection(): void {
   }
 }
 
+function pickTargetLocale(preferred?: string): string {
+  const codes = siteLocales.value.map((locale) => locale.code)
+  if (preferred && codes.includes(preferred)) return preferred
+  if (codes.includes(targetLocale.value)) return targetLocale.value
+  if (codes.includes('zh-CN')) return 'zh-CN'
+  return codes[0] ?? 'zh-CN'
+}
+
+function syncTargetLocale(preferred?: string): void {
+  targetLocale.value = pickTargetLocale(preferred)
+}
+
+function clearSiteLocales(): void {
+  siteLocales.value = []
+  localesLoadedForDraft = ''
+  localesLoading.value = false
+  localesInFlight = null
+  localesInFlightDraft = ''
+  localesInFlightGeneration = 0
+}
+
+async function ensureSiteLocales(current = generation): Promise<void> {
+  const draftId = selectedDraftIdState.value
+  if (!draftId) {
+    clearSiteLocales()
+    return
+  }
+  if (localesLoadedForDraft === draftId && siteLocales.value.length > 0) {
+    syncTargetLocale()
+    return
+  }
+  if (
+    localesInFlight &&
+    localesInFlightDraft === draftId &&
+    localesInFlightGeneration === current
+  ) {
+    await localesInFlight
+    return
+  }
+  localesLoading.value = true
+  const request = (async () => {
+    try {
+      const result = await api<{ settings: { locales: Array<{ code: string }> } }>(
+        'GET',
+        `/api/drafts/${encodeURIComponent(draftId)}/settings`,
+      )
+      if (current !== generation) return
+      siteLocales.value = result.settings.locales
+      localesLoadedForDraft = draftId
+      syncTargetLocale()
+    } finally {
+      if (localesInFlight === request) localesInFlight = null
+      if (current === generation) localesLoading.value = false
+    }
+  })()
+  localesInFlight = request
+  localesInFlightDraft = draftId
+  localesInFlightGeneration = current
+  await request
+}
+
 function restoreOperationForm(snapshot: OperationFormSnapshot | undefined): void {
   instruction.value = snapshot?.instruction ?? ''
   selectedTarget.value = snapshot?.selectedTarget ?? ''
   selectedBlock.value = snapshot?.selectedBlock ?? ''
   title.value = snapshot?.title ?? ''
-  targetLocale.value = snapshot?.targetLocale ?? 'zh-CN'
+  syncTargetLocale(snapshot?.targetLocale)
   scope.value = snapshot?.scope ?? 'all'
   syncTargetSelection()
 }
@@ -352,56 +442,74 @@ async function load() {
   if (!selectedSiteIdState.value || !selectedDraftIdState.value) {
     contents.value = []
     contentScores.value = {}
+    clearSiteLocales()
     clearBasicResult()
     structureLoading.value = false
     return
   }
+  if (localesLoadedForDraft !== selectedDraftIdState.value) {
+    siteLocales.value = []
+    localesLoadedForDraft = ''
+  }
   structureLoading.value = true
   try {
-    const base = `/api/drafts/${encodeURIComponent(selectedDraftIdState.value)}`
+    const draftId = selectedDraftIdState.value
+    const base = `/api/drafts/${encodeURIComponent(draftId)}`
     const locale = encodeURIComponent(contentLocale.value)
-    const [pages, lists] = await Promise.all([
-      api<{ pages: Content[] }>('GET', `${base}/pages?locale=${locale}&limit=100`),
-      api<{ collections: Content[] }>('GET', `${base}/collections?locale=${locale}&limit=100`),
-    ])
-    const extra = await Promise.all(
-      lists.collections.flatMap((collection) =>
-        ['groups', 'items'].map(async (plural) => {
-          const result = await api<Record<string, Content[]>>(
-            'GET',
-            `${base}/collections/${id(collection)}/${plural}?locale=${locale}&limit=100`,
-          )
-          return result[plural]!
-        }),
-      ),
-    )
-    if (current !== generation) return
-    contents.value = [...pages.pages, ...lists.collections, ...extra.flat()]
-    syncTargetSelection()
-    const pending = localStorage.getItem(`olps_generation_${selectedDraftIdState.value}`)
-    if (pending) {
-      const pendingJob = (await api<{ job: Job }>('GET', `/api/jobs/${pending}`)).job
-      if (['completed', 'failed'].includes(pendingJob.status)) {
-        // 终态任务只在当前页会话内展示，再次进入页面时不再带回失败/完成态
-        localStorage.removeItem(`olps_generation_${selectedDraftIdState.value}`)
-        localStorage.removeItem(`olps_generation_progress_${pending}`)
-        if (pendingJob.status === 'completed' && pendingJob.result?.nodes && !nodes.value.length) {
-          nodes.value = pendingJob.result.nodes
-          selectedNodeIds.value = []
-          persistStructure(selectedDraftIdState.value, nodes.value)
+    // 语言列表与内容并行请求；settings 返回后立即写入下拉选项，不等待内容树
+    await Promise.all([
+      ensureSiteLocales(current),
+      (async () => {
+        const [pages, lists] = await Promise.all([
+          api<{ pages: Content[] }>('GET', `${base}/pages?locale=${locale}&limit=100`),
+          api<{ collections: Content[] }>('GET', `${base}/collections?locale=${locale}&limit=100`),
+        ])
+        const extra = await Promise.all(
+          lists.collections.flatMap((collection) =>
+            ['groups', 'items'].map(async (plural) => {
+              const collectionId = id(collection)
+              const result = await api<Record<string, Content[]>>(
+                'GET',
+                `${base}/collections/${collectionId}/${plural}?locale=${locale}&limit=100`,
+              )
+              return (result[plural] ?? []).map((entry) => ({
+                ...entry,
+                collectionId: entry.collectionId ?? collectionId,
+              }))
+            }),
+          ),
+        )
+        if (current !== generation) return
+        contents.value = [...pages.pages, ...lists.collections, ...extra.flat()]
+        syncTargetSelection()
+        const pending = localStorage.getItem(`olps_generation_${draftId}`)
+        if (pending) {
+          const pendingJob = (await api<{ job: Job }>('GET', `/api/jobs/${pending}`)).job
+          if (['completed', 'failed'].includes(pendingJob.status)) {
+            // 终态任务只在当前页会话内展示，再次进入页面时不再带回失败/完成态
+            localStorage.removeItem(`olps_generation_${draftId}`)
+            localStorage.removeItem(`olps_generation_progress_${pending}`)
+            if (pendingJob.status === 'completed' && pendingJob.result?.nodes && !nodes.value.length) {
+              nodes.value = pendingJob.result.nodes
+              selectedNodeIds.value = []
+              persistStructure(draftId, nodes.value)
+            }
+          } else {
+            jobDismissed.value = false
+            job.value = pendingJob
+            if (pendingJob.type in generationLabels) {
+              operation.value = pendingJob.type as GenerationType
+            }
+            void monitor(pending, current)
+          }
         }
-      } else {
-        jobDismissed.value = false
-        job.value = pendingJob
-        operation.value = pendingJob.type
-        void monitor(pending, current)
-      }
-    }
-    if (!nodes.value.length) {
-      const saved = restoreStructure(selectedDraftIdState.value)
-      if (saved?.length) nodes.value = saved
-    }
-    await loadContentScores(selectedDraftIdState.value, contentLocale.value, current)
+        if (!nodes.value.length) {
+          const saved = restoreStructure(draftId)
+          if (saved?.length) nodes.value = saved
+        }
+        await loadContentScores(draftId, contentLocale.value, current)
+      })(),
+    ])
   } catch (cause) {
     if (current === generation) error.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
@@ -430,6 +538,7 @@ watch(selectedTarget, () => {
 watch(operation, (next, prev) => {
   formSnapshots.set(prev, captureOperationForm())
   restoreOperationForm(formSnapshots.get(next))
+  selectedNodeIds.value = []
   error.value = ''
   message.value = ''
   if (extractingBasic.value) {
@@ -440,6 +549,11 @@ watch(operation, (next, prev) => {
   }
   if (creatingPage.value) {
     createPageNodeId.value = crypto.randomUUID()
+  }
+  if (String(next).startsWith('translate_')) {
+    void ensureSiteLocales().catch((cause) => {
+      error.value = cause instanceof Error ? cause.message : String(cause)
+    })
   }
 })
 onUnmounted(() => {
@@ -460,12 +574,15 @@ async function monitor(jobId: string, current: number) {
   const abort = new AbortController()
   controller = abort
   const saved = parseJobProgressStored(localStorage.getItem(`olps_generation_progress_${jobId}`))
-  if (
-    saved.nodeTotal <= 0 &&
-    (job.value?.type === 'generate_nodes' || job.value?.type === 'score_nodes') &&
-    nodes.value.length
-  ) {
-    saved.nodeTotal = countGenerationNodes(nodes.value)
+  if (saved.nodeTotal <= 0) {
+    if (
+      (job.value?.type === 'generate_nodes' || job.value?.type === 'score_nodes') &&
+      nodes.value.length
+    ) {
+      saved.nodeTotal = countGenerationNodes(nodes.value)
+    } else if (job.value?.type === 'generate_seo' && seoNodes.value.length) {
+      saved.nodeTotal = countGenerationNodes(seoNodes.value)
+    }
   }
   let after = saved.after
   jobProgressState.value = {
@@ -674,21 +791,30 @@ async function start() {
   }
   if (active.value || !selectedDraftIdState.value || !requiredFieldsReady.value) return
   if (scoringNodes.value && selectedNodeIds.value.length === 0) return
+  if (generatingSeo.value && selectedNodeIds.value.length === 0) return
+  const selectionSource =
+    generatingSeo.value
+      ? seoNodes.value
+      : operation.value === 'generate_nodes' || operation.value === 'score_nodes'
+        ? nodes.value
+        : []
   const selectedNodes =
-    operation.value === 'generate_nodes' || operation.value === 'score_nodes'
-      ? filterSelectedGenerationNodes(nodes.value, new Set(selectedNodeIds.value))
+    selectionSource.length > 0
+      ? filterSelectedGenerationNodes(selectionSource, new Set(selectedNodeIds.value))
       : []
-  if (scoringNodes.value && selectedNodes.length === 0) return
+  if ((scoringNodes.value || generatingSeo.value) && selectedNodes.length === 0) return
   sending.value = true
   error.value = ''
   message.value = ''
 
   const requestNodeTotal =
-    operation.value === 'generate_nodes' || operation.value === 'score_nodes'
+    operation.value === 'generate_nodes' ||
+    operation.value === 'score_nodes' ||
+    operation.value === 'generate_seo'
       ? countGenerationNodes(selectedNodes)
       : 0
   jobProgressState.value = emptyJobProgress(requestNodeTotal)
-  if (generatingNodes.value || scoringNodes.value) {
+  if (generatingNodes.value || scoringNodes.value || generatingSeo.value) {
     stickyFailedNodeIds.value = []
     stickyFailedNodeErrors.value = {}
   }
@@ -711,7 +837,11 @@ async function start() {
       request.scope = scope.value
     }
     if (creatingPage.value) request.node = newNode(createPageNodeId.value)
-    if (operation.value === 'generate_nodes' || operation.value === 'score_nodes') {
+    if (
+      operation.value === 'generate_nodes' ||
+      operation.value === 'score_nodes' ||
+      operation.value === 'generate_seo'
+    ) {
       request.nodes = selectedNodes
     }
     const result = await api<{ job: Job }>(
@@ -752,7 +882,7 @@ const jobProgress = computed(() => {
 const currentNodeLabel = computed(() => {
   const nodeId = jobProgressState.value.currentNodeId
   if (!nodeId) return ''
-  return findNodeTitle(nodes.value, nodeId)
+  return findNodeTitle(progressTreeNodes.value, nodeId)
 })
 const showNodeProgressDetails = computed(
   () =>
@@ -823,7 +953,10 @@ async function saveStructure(): Promise<void> {
 }
 
 const pageLayoutClass = computed(() =>
-  extractingBasic.value || showStructure.value || nodesGenerationFocus.value
+  extractingBasic.value ||
+  showStructure.value ||
+  showContentSelection.value ||
+  nodesGenerationFocus.value
     ? 'page-layout'
     : undefined,
 )
@@ -910,7 +1043,7 @@ const saveStructureDisabled = computed(
   <el-card v-else-if="nodesGenerationFocus" class="panel-card" shadow="never">
     <section aria-label="内容生成进度" class="job-progress job-progress-solo">
       <div class="job-progress-header">
-        <h2>{{ generationLabels[operation] }}</h2>
+        <h2>{{ generationJobLabel(operation) }}</h2>
         <el-button
           v-if="jobClosable"
           class="job-close"
@@ -924,9 +1057,11 @@ const saveStructureDisabled = computed(
           ? jobStatusText
           : scoringNodes
             ? '正在生成评分报告…'
-            : creatingPage
-              ? '正在创建新页面…'
-              : '正在生成内容…'
+            : generatingSeo
+              ? '正在生成搜索引擎信息…'
+              : creatingPage
+                ? '正在创建新页面…'
+                : '正在生成内容…'
       }}</p>
       <el-progress
         :percentage="job ? jobProgress : 5"
@@ -1004,9 +1139,18 @@ const saveStructureDisabled = computed(
           </el-form-item>
           <template v-if="translating">
             <el-form-item label="翻译为">
-              <el-select v-model="targetLocale" style="width: 100%">
-                <el-option label="简体中文" value="zh-CN" />
-                <el-option label="English" value="en" />
+              <el-select
+                v-model="targetLocale"
+                :loading="localesLoading"
+                :disabled="localesLoading && translateLocaleOptions.length === 0"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="locale in translateLocaleOptions"
+                  :key="locale.code"
+                  :label="locale.label"
+                  :value="locale.code"
+                />
               </el-select>
             </el-form-item>
             <el-form-item v-if="operation === 'translate_site'" label="翻译范围">
@@ -1025,7 +1169,7 @@ const saveStructureDisabled = computed(
         :class="{ 'job-progress-solo': !showOperationForm }"
       >
         <div class="job-progress-header">
-          <h2>{{ generationLabels[job.type] }}</h2>
+          <h2>{{ generationJobLabel(job.type) }}</h2>
           <el-button
             v-if="jobClosable"
             class="job-close"
@@ -1084,6 +1228,23 @@ const saveStructureDisabled = computed(
               .filter((node) => node.ref === 'collection')
               .map((node) => ({ id: node.nodeId, title: node.title })),
           ]"
+          @selection-change="onStructureSelectionChange"
+        />
+      </div>
+    </el-card>
+
+    <el-card v-else-if="showContentSelection" class="panel-card structure-panel" shadow="never">
+      <div class="structure-header">
+        <h2>选择要更新的内容</h2>
+      </div>
+      <div class="structure-table-wrap">
+        <CmsGenerationTree
+          :nodes="seoNodes"
+          :loading="structureLoading"
+          :disabled="active || structureLoading"
+          readonly
+          empty-text="当前草稿还没有可更新搜索引擎信息的内容。"
+          :collections="collections"
           @selection-change="onStructureSelectionChange"
         />
       </div>

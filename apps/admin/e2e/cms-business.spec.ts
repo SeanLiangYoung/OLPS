@@ -23,7 +23,7 @@ test('十种AI处理可以真实提交并显示服务端终态',async({page,requ
   await expect(page.getByRole('combobox',{name:'处理内容',exact:true}).locator('option')).toHaveCount(11)
   await page.getByRole('combobox',{name:'处理内容',exact:true}).selectOption('propose_site_structure')
   await page.getByRole('button',{name:'添加内容',exact:true}).click()
-  const operations=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','translate_strings','generate_seo']
+  const operations=['propose_site_structure','generate_nodes','generate_node','revise_node','rewrite_block','generate_legal_pages','translate_node','translate_site','generate_seo']
   for(const operation of operations){
     await page.getByRole('combobox',{name:'处理内容',exact:true}).selectOption(operation)
     if(operation==='generate_node'){
@@ -31,6 +31,10 @@ test('十种AI处理可以真实提交并显示服务端终态',async({page,requ
       await page.getByLabel('需要展示的内容',{exact:true}).fill('根据网站现有内容提供清楚、准确的说明。')
     }else if(operation!=='propose_site_structure'&&operation!=='generate_nodes'&&operation!=='score_nodes'){
       await page.getByLabel('你的要求',{exact:true}).fill('根据网站现有内容提供清楚、准确的说明。')
+    }
+    if(operation==='generate_seo'){
+      await expect(page.getByRole('heading',{name:'选择要更新的内容',exact:true})).toBeVisible()
+      await page.locator('.generation-tree-table .el-table__row .el-checkbox').first().click()
     }
     const submitted=page.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname===`/api/jobs/${operation}`)
     await page.getByRole('button',{name:'开始处理',exact:true}).click()

@@ -20,6 +20,7 @@ const props = defineProps<{
   readonly?: boolean
   collections?: Array<{ id: string; title: string }>
   scores?: Record<string, GenerationTreeScoreSummary>
+  emptyText?: string
 }>()
 
 const emit = defineEmits<{
@@ -131,7 +132,7 @@ function urgencyAriaLabel(summary: GenerationTreeScoreSummary | undefined): stri
       :tree-props="{ children: 'children' }"
       style="width: 100%"
       class="generation-tree-table"
-      empty-text="还没有结构节点，可以先规划网站结构或手动添加内容。"
+      :empty-text="emptyText ?? '还没有结构节点，可以先规划网站结构或手动添加内容。'"
       @selection-change="onSelectionChange"
     >
       <el-table-column
